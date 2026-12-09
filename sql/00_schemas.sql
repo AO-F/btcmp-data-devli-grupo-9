@@ -1,10 +1,9 @@
 -- ============================================================================
 -- sql/00_schemas.sql
--- Crea los schemas limpio, dw y auditoria, las tablas de trazabilidad de
+-- Crea los schemas dw y auditoria (limpio lo crea sql/transaccional/ddl_limpio.sql), las tablas de trazabilidad de
 -- limpieza y los permisos base para el rol de solo lectura de Metabase.
 -- ============================================================================
 
-CREATE SCHEMA IF NOT EXISTS limpio;
 CREATE SCHEMA IF NOT EXISTS dw;
 CREATE SCHEMA IF NOT EXISTS auditoria;
 

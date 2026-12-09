@@ -6,7 +6,7 @@
 
 ## 5a. Base de datos transaccional
 
-- **Contexto del negocio:** Distribuidora mayorista del NEA (sucursales Corrientes y Resistencia) operando con **Chess ERP** + preventa móvil (**Vendo**) + seguimiento comercial (**SIGO**).
+- **Contexto del negocio:** Distribuidora mayorista del NEA (sucursales Corrientes y Resistencia) que opera con un ERP comercial de distribución (Chess ERP), con preventa desde una app móvil y seguimiento de vendedores por GPS.
 - **Estructura del modelo:** 47 tablas agrupadas en 4 dominios (*Maestros*, *Comercial*, *Logística y Stock*, *Financiero y Administrativo*).
 - **Relaciones N:N destacadas:** `pedido_detalle` (`pedido` ↔ `producto`), `stock` (`producto` ↔ `deposito`), `imputacion_cobranza` (`cobranza` ↔ `comprobante`), `precio_producto`, `carga_detalle`, `descarga_detalle`, `compra_detalle`, `remito_detalle`.
 - **Volumen y origen del dataset:** ~6 millones de registros totales (2024–2025). *(Completar detalle del origen real de feb-2024 + simulación de 24 meses con suciedad controlada).*
