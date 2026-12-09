@@ -1,7 +1,5 @@
 # Plan del proyecto Distribudata: de la cuenta AWS al dashboard
 
-Dec 7, 2026 · @Juan Roman Zacarias
-
 ## Resumen
 
 El proyecto lleva el dataset sucio de Distribudata a un dashboard en Metabase publicado en internet, usando solo AWS. Son tres recursos: una base **RDS PostgreSQL** y una **EC2** de trabajo dentro de la misma VPC, más un bucket **S3** donde se guarda el dataset (los datos no se suben a Git). Todo entra en los créditos del plan gratuito si se apagan los recursos cuando no se usan.
