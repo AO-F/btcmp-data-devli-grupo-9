@@ -40,11 +40,13 @@ Pipeline end-to-end de ingeniería y análisis de datos en **AWS (S3 + RDS Postg
 ```text
 btcmp-data-devli-grupo-9/
 ├── README.md               # Presentación, arquitectura, índice de consigna y guía de reproducción
+├── AGENTS.md               # Reglas de trabajo para el equipo y sus agentes de IA (CLAUDE.md lo importa)
 ├── plan/                   # Plan maestro del proyecto y bitácora de acuerdos del equipo
-│   ├── Plan_del_proyecto_Distribudata_de_la_cuenta_AWS_al_dashboard.md
+│   ├── plan.md             # Plan completo (fuente de verdad, vive en main)
 │   └── resumen_plan.md
 ├── docs/
 │   ├── informe.md          # Informe oficial del TP Final (puntos 5a a 5f)
+│   ├── creacion_dataset.md # Cómo se creó la base transaccional
 │   ├── decisiones_limpieza.md
 │   ├── resumen_proyecto.md
 │   └── img/                # Diagrama de arquitectura y capturas del dashboard
@@ -53,7 +55,7 @@ btcmp-data-devli-grupo-9/
 ├── .gitignore              # Protección de .env, *.pem, venv/, metabase-data/ y datasets
 ├── requirements.txt        # Dependencias Python (pandas, sqlalchemy, psycopg, dotenv)
 ├── sql/
-│   ├── 00_schemas.sql      # Creación de schemas limpio, dw, auditoria y rol metabase_ro
+│   ├── 00_schemas.sql      # Schemas dw y auditoria y rol metabase_ro (limpio lo crea ddl_limpio.sql)
 │   ├── transaccional/      # ddl_limpio.sql, ddl_sucio.sql y distribudata.dbml
 │   └── dw/                 # Scripts SQL del Modelo Estrella (dimensiones y hechos) + IPC INDEC
 ├── src/

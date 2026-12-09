@@ -6,7 +6,7 @@
 
 Project distribudata {
   database_type: 'PostgreSQL'
-  Note: 'Modelo conceptual/lógico derivado del relevamiento de Chess ERP + Vendo + SIGO'
+  Note: 'Modelo conceptual/lógico derivado de un relevamiento funcional de Chess ERP'
 }
 
 // ---------------------------------------------------------------------

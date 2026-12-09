@@ -19,6 +19,5 @@ logs/
 *.sql.gz
 *.dump
 distribudata_dataset/
-shes_dataset/
 dataset/
 
