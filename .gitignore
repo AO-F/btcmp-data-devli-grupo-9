@@ -1,0 +1,24 @@
+# Secretos y credenciales (NUNCA subir a Git)
+.env
+*.pem
+*credentials*.csv
+
+# Entornos virtuales y cachés de Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Datos persistentes de Metabase y logs locales
+metabase-data/
+logs/
+
+# Datasets y backups descargados de S3 (viven en AWS S3, no en Git)
+*.zip
+*.sql.gz
+*.dump
+distribudata_dataset/
+shes_dataset/
+dataset/
+
