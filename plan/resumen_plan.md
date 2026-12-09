@@ -1,7 +1,7 @@
 # Resumen Ejecutivo y Bitácora del Plan — Proyecto Distribudata (Grupo 9)
 
 > **Documento vivo del equipo:** Cualquier cambio de alcance, arquitectura, convenciones o reparto de tareas se registra acá en la rama del plan para que todo el equipo esté sincronizado antes de arrancar cada jornada.
-> **Plan completo de referencia:** [Plan_del_proyecto_Distribudata_de_la_cuenta_AWS_al_dashboard.md](Plan_del_proyecto_Distribudata_de_la_cuenta_AWS_al_dashboard.md)
+> **Plan completo de referencia:** [plan.md](plan.md)
 
 ---
 
@@ -48,7 +48,7 @@
 ## 4. Metodología de Trabajo en Git
 
 - **`main`:** siempre estable y funcionando. **Solo el líder del equipo (Fernando Arce Obregon) aprueba y hace merge de los Pull Requests hacia `main`.**
-- **Rama del plan (`plan`):** cambios o acuerdos sobre `plan/resumen_plan.md` y el plan general. Revisar/hacer `git pull` al iniciar cada jornada.
+- **Plan (`plan/`):** vive solo en `main`. Es lo único que se commitea directo a `main`, sin PR, y cada commit toca solo archivos de `plan/`. Las ramas de trabajo nunca lo modifican y lo leen desde `origin/main` (ver `AGENTS.md`). La rama `plan` queda en desuso.
 - **Ramas de trabajo (`feature/...`):** cada integrante trabaja su tarea en su propia rama creada desde `main` (ej. `feature/limpieza-maestros`, `feature/limpieza-movimientos`, `feature/modelo-dw`, `feature/dashboard-docs`) y abre PR hacia `main`.
 
 ---
@@ -58,4 +58,4 @@
 | Fecha | Autor | Cambio acordado | Impacto |
 | :--- | :--- | :--- | :--- |
 | 2026-12-09 | Equipo Grupo 9 | Adopción del Plan Distribudata (`sucio` → `limpio` → `dw` en AWS S3 + RDS + EC2 + Metabase) y estructura oficial del repositorio. | Inicio de Etapa 1 |
-
+| 2026-12-09 | Equipo Grupo 9 | El plan vive solo en `main` y se actualiza con commits directos; se renombra a `plan/plan.md`. Las ramas de trabajo no tocan `plan/`. | Se deja de usar la rama `plan` |
