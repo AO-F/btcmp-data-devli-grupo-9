@@ -1,0 +1,528 @@
+// =====================================================================
+// Distribudata - Modelo de datos transaccional (aproximación de Chess ERP)
+// Basado en el relevamiento funcional (nombres conceptuales, no reales)
+// Pegar en https://dbdiagram.io
+// =====================================================================
+
+Project distribudata {
+  database_type: 'PostgreSQL'
+  Note: 'Modelo conceptual/lógico derivado del relevamiento de Chess ERP + Vendo + SIGO'
+}
+
+// ---------------------------------------------------------------------
+// MAESTROS
+// ---------------------------------------------------------------------
+
+Table sucursal {
+  id integer [pk, increment]
+  nombre varchar(100) [not null, unique, note: 'Ej: Corrientes, Resistencia']
+  localidad varchar(100)
+}
+
+Table zona {
+  id integer [pk, increment]
+  codigo varchar(20) [unique]
+  descripcion varchar(100) [not null]
+  localidad varchar(100)
+  sucursal_id integer [ref: > sucursal.id]
+}
+
+Table vendedor {
+  id integer [pk, increment]
+  codigo varchar(20) [not null, unique]
+  nombre varchar(150) [not null]
+  zona_id integer [ref: > zona.id]
+  porcentaje_comision numeric(5,2) [default: 0]
+  activo boolean [not null, default: true]
+}
+
+Table chofer {
+  id integer [pk, increment]
+  codigo varchar(20) [not null, unique]
+  nombre varchar(150) [not null]
+  activo boolean [not null, default: true]
+}
+
+Table lista_precios {
+  id integer [pk, increment]
+  descripcion varchar(100) [not null]
+  vigencia_desde date
+  vigencia_hasta date
+}
+
+Table cliente {
+  id integer [pk, increment]
+  codigo varchar(20) [not null, unique]
+  nombre varchar(100)
+  apellido varchar(100)
+  razon_social varchar(200)
+  nombre_comercial varchar(200)
+  cuit varchar(13)
+  telefono varchar(50)
+  direccion varchar(250)
+  latitud numeric(9,6)
+  longitud numeric(9,6)
+  zona_id integer [ref: > zona.id]
+  vendedor_id integer [ref: > vendedor.id, note: 'Vendedor asignado habitual']
+  lista_precios_id integer [ref: > lista_precios.id]
+  condicion_fiscal varchar(30) [note: 'RI, Monotributo, CF, Exento']
+  condicion_venta varchar(20) [not null, default: 'contado', note: 'contado | cuenta_corriente']
+  activo boolean [not null, default: true]
+  fecha_alta date
+}
+
+Table cliente_dia_visita {
+  cliente_id integer [pk, ref: > cliente.id]
+  dia_semana smallint [pk, note: '1=lunes ... 7=domingo']
+}
+
+Table proveedor {
+  id integer [pk, increment]
+  codigo varchar(20) [not null, unique]
+  razon_social varchar(200) [not null]
+  cuit varchar(13)
+  plazo_pago_dias integer
+  condiciones_comerciales text
+}
+
+Table familia_producto {
+  id integer [pk, increment]
+  descripcion varchar(100) [not null, unique]
+}
+
+Table marca {
+  id integer [pk, increment]
+  descripcion varchar(100) [not null, unique]
+}
+
+Table producto {
+  id integer [pk, increment]
+  codigo varchar(30) [not null, unique]
+  descripcion varchar(250) [not null]
+  familia_id integer [ref: > familia_producto.id]
+  marca_id integer [ref: > marca.id]
+  proveedor_id integer [ref: > proveedor.id]
+  costo numeric(14,2)
+  peso_kg numeric(10,3) [note: 'Peso por unidad']
+  unidades_por_bulto integer [not null, default: 1]
+  bultos_por_pallet integer
+  activo boolean [not null, default: true]
+}
+
+Table precio_producto {
+  id integer [pk, increment]
+  producto_id integer [not null, ref: > producto.id]
+  lista_precios_id integer [not null, ref: > lista_precios.id]
+  precio_unitario numeric(14,2) [not null]
+  precio_bulto numeric(14,2)
+  vigencia_desde date [not null]
+  vigencia_hasta date
+  indexes { (producto_id, lista_precios_id, vigencia_desde) [unique] }
+}
+
+Table rol {
+  id integer [pk, increment]
+  nombre varchar(50) [not null, unique]
+}
+
+Table rol_permiso {
+  rol_id integer [pk, ref: > rol.id]
+  permiso varchar(100) [pk]
+}
+
+Table usuario {
+  id integer [pk, increment]
+  nombre varchar(150) [not null]
+  email varchar(150) [unique]
+  rol_id integer [ref: > rol.id]
+  activo boolean [not null, default: true]
+}
+
+Table deposito {
+  id integer [pk, increment]
+  descripcion varchar(100) [not null]
+  ubicacion varchar(250)
+  sucursal_id integer [ref: > sucursal.id]
+}
+
+Table medio_pago {
+  id integer [pk, increment]
+  descripcion varchar(50) [not null, unique, note: 'Efectivo, Transferencia, Cheque, ...']
+}
+
+Table motivo_no_compra {
+  id integer [pk, increment]
+  descripcion varchar(100) [not null, unique]
+}
+
+// ---------------------------------------------------------------------
+// COMERCIAL (preventa, visitas, autorizaciones)
+// ---------------------------------------------------------------------
+
+Table visita {
+  id bigint [pk, increment]
+  vendedor_id integer [not null, ref: > vendedor.id]
+  cliente_id integer [not null, ref: > cliente.id]
+  fecha_hora timestamptz [not null]
+  duracion_seg integer
+  latitud numeric(9,6)
+  longitud numeric(9,6)
+  resultado varchar(20) [not null, note: 'compra | no_compra']
+  motivo_no_compra_id integer [ref: > motivo_no_compra.id]
+}
+
+Table registro_gps {
+  id bigint [pk, increment]
+  vendedor_id integer [not null, ref: > vendedor.id]
+  fecha_hora timestamptz [not null]
+  latitud numeric(9,6) [not null]
+  longitud numeric(9,6) [not null]
+}
+
+Table bonificacion {
+  id integer [pk, increment]
+  producto_id integer [not null, ref: > producto.id]
+  porcentaje_maximo numeric(5,2) [not null]
+  cantidad_minima numeric(12,3)
+  condiciones text
+  vigencia_desde date [not null]
+  vigencia_hasta date
+}
+
+Table pedido {
+  id bigint [pk, increment]
+  numero varchar(30) [unique]
+  cliente_id integer [not null, ref: > cliente.id]
+  vendedor_id integer [not null, ref: > vendedor.id, note: 'Vendedor registrado en el pedido']
+  vendedor_atribuido_id integer [ref: > vendedor.id, note: 'RN15: vendedor que realmente vendió (reasignación)']
+  visita_id bigint [ref: > visita.id, note: 'RN13: nulo si la venta no tuvo visita']
+  carga_id integer [ref: > carga.id, note: 'Asignado en el corte']
+  fecha_hora timestamptz [not null]
+  fecha_entrega date
+  origen varchar(20) [note: 'vendo | whatsapp | telefono | oficina']
+  condicion_venta varchar(20) [not null, note: 'contado | cuenta_corriente']
+  importe_bruto numeric(14,2) [not null, default: 0]
+  importe_bonificacion numeric(14,2) [not null, default: 0]
+  importe_neto numeric(14,2) [not null, default: 0]
+  peso_kg numeric(12,3)
+  estado varchar(20) [not null, default: 'pendiente', note: 'pendiente | autorizacion | aprobado | en_carga | entregado | rechazado | cancelado']
+  observaciones text
+  indexes {
+    (cliente_id, fecha_hora)
+    (vendedor_id, fecha_hora)
+  }
+}
+
+Table pedido_detalle {
+  id bigint [pk, increment]
+  pedido_id bigint [not null, ref: > pedido.id]
+  producto_id integer [not null, ref: > producto.id]
+  cantidad numeric(12,3) [not null]
+  unidad_medida varchar(10) [not null, default: 'unidad', note: 'unidad | bulto | pallet']
+  cantidad_unidades numeric(14,3) [not null, note: 'RN14: cantidad normalizada a unidades']
+  precio_unitario numeric(14,2) [not null]
+  porcentaje_bonificacion numeric(5,2) [not null, default: 0]
+  bonificacion_id integer [ref: > bonificacion.id]
+  subtotal numeric(14,2) [not null]
+}
+
+Table autorizacion_bonificacion {
+  id bigint [pk, increment]
+  pedido_detalle_id bigint [not null, ref: > pedido_detalle.id]
+  porcentaje_solicitado numeric(5,2) [not null]
+  porcentaje_autorizado numeric(5,2)
+  estado varchar(20) [not null, default: 'pendiente', note: 'pendiente | aprobada | corregida | rechazada | pedido_cancelado']
+  usuario_id integer [ref: > usuario.id]
+  fecha_solicitud timestamptz [not null]
+  fecha_resolucion timestamptz
+}
+
+Table configuracion_crediticia {
+  cliente_id integer [pk, ref: - cliente.id]
+  limite_monetario numeric(14,2)
+  max_comprobantes_impagos integer
+  max_dias_vencidos integer
+}
+
+Table autorizacion_crediticia {
+  id bigint [pk, increment]
+  cliente_id integer [not null, ref: > cliente.id]
+  pedido_id bigint [not null, ref: > pedido.id]
+  motivo varchar(30) [not null, note: 'limite_monetario | comprobantes_impagos | dias_vencidos']
+  importe_solicitado numeric(14,2)
+  estado varchar(20) [not null, default: 'pendiente', note: 'pendiente | aprobada | rechazada | pedido_cancelado']
+  usuario_id integer [ref: > usuario.id]
+  fecha_solicitud timestamptz [not null]
+  fecha_resolucion timestamptz
+}
+
+Table comision {
+  id integer [pk, increment]
+  vendedor_id integer [not null, ref: > vendedor.id]
+  periodo_desde date [not null]
+  periodo_hasta date [not null]
+  porcentaje numeric(5,2) [not null]
+  importe_venta_valido numeric(14,2) [not null]
+  importe_comision numeric(14,2) [not null]
+}
+
+// ---------------------------------------------------------------------
+// LOGÍSTICA Y STOCK
+// ---------------------------------------------------------------------
+
+Table reparto {
+  id integer [pk, increment]
+  chofer_id integer [not null, ref: > chofer.id]
+  fecha date [not null]
+  vehiculo varchar(50) [note: 'Se puede definir después de la asignación']
+  estado varchar(20) [not null, default: 'abierto', note: 'abierto | en_ruta | finalizado | liquidado']
+}
+
+Table carga {
+  id integer [pk, increment]
+  reparto_id integer [not null, ref: > reparto.id]
+  deposito_id integer [ref: > deposito.id]
+  tipo varchar(15) [not null, default: 'principal', note: 'RN07: principal | adicional']
+  fecha_hora timestamptz [not null]
+  cantidad_pedidos integer
+  peso_total_kg numeric(12,3)
+  importe_total numeric(14,2)
+  estado varchar(20) [not null, default: 'generada', note: 'generada | despachada | descargada | liquidada']
+}
+
+Table carga_detalle {
+  id bigint [pk, increment]
+  carga_id integer [not null, ref: > carga.id]
+  producto_id integer [not null, ref: > producto.id]
+  cantidad_unidades numeric(14,3) [not null]
+  indexes { (carga_id, producto_id) [unique] }
+}
+
+Table descarga {
+  id integer [pk, increment]
+  carga_id integer [not null, unique, ref: - carga.id, note: 'RN08: una descarga por carga']
+  fecha_hora timestamptz [not null]
+  usuario_id integer [ref: > usuario.id]
+  estado varchar(20) [not null, default: 'abierta', note: 'abierta | cerrada']
+}
+
+Table descarga_detalle {
+  id bigint [pk, increment]
+  descarga_id integer [not null, ref: > descarga.id]
+  producto_id integer [not null, ref: > producto.id]
+  cantidad_retornada numeric(14,3) [not null]
+  indexes { (descarga_id, producto_id) [unique] }
+}
+
+Table stock {
+  producto_id integer [pk, ref: > producto.id]
+  deposito_id integer [pk, ref: > deposito.id]
+  cantidad_disponible numeric(14,3) [not null, default: 0]
+  cantidad_comprometida numeric(14,3) [not null, default: 0]
+}
+
+Table movimiento_stock {
+  id bigint [pk, increment]
+  producto_id integer [not null, ref: > producto.id]
+  deposito_id integer [not null, ref: > deposito.id]
+  fecha_hora timestamptz [not null]
+  cantidad numeric(14,3) [not null, note: 'Positivo = ingreso, negativo = egreso']
+  tipo varchar(20) [not null, note: 'ingreso_compra | carga | descarga | devolucion | ajuste | transferencia']
+  carga_id integer [ref: > carga.id]
+  descarga_id integer [ref: > descarga.id]
+  remito_ingreso_id integer [ref: > remito_ingreso.id]
+  usuario_id integer [ref: > usuario.id]
+}
+
+Table compra {
+  id integer [pk, increment]
+  proveedor_id integer [not null, ref: > proveedor.id]
+  fecha date [not null]
+  numero_comprobante varchar(30)
+  importe_total numeric(14,2) [not null]
+}
+
+Table compra_detalle {
+  id bigint [pk, increment]
+  compra_id integer [not null, ref: > compra.id]
+  producto_id integer [not null, ref: > producto.id]
+  cantidad_unidades numeric(14,3) [not null]
+  costo_unitario numeric(14,2) [not null]
+}
+
+Table remito_ingreso {
+  id integer [pk, increment]
+  proveedor_id integer [not null, ref: > proveedor.id]
+  compra_id integer [ref: > compra.id]
+  deposito_id integer [not null, ref: > deposito.id]
+  fecha date [not null]
+  numero_remito varchar(30) [not null]
+}
+
+Table remito_detalle {
+  id bigint [pk, increment]
+  remito_ingreso_id integer [not null, ref: > remito_ingreso.id]
+  producto_id integer [not null, ref: > producto.id]
+  cantidad_unidades numeric(14,3) [not null]
+}
+
+// ---------------------------------------------------------------------
+// FINANCIERO / ADMINISTRATIVO
+// ---------------------------------------------------------------------
+
+Table comprobante {
+  id bigint [pk, increment]
+  cliente_id integer [not null, ref: > cliente.id]
+  pedido_id bigint [ref: > pedido.id]
+  tipo varchar(5) [not null, note: 'FC (factura) | NC (nota crédito) | ND (nota débito)']
+  letra char(1) [note: 'A | B | C']
+  punto_venta integer [not null]
+  numero bigint [not null]
+  fecha date [not null]
+  fecha_vencimiento date
+  importe_total numeric(14,2) [not null]
+  condicion_venta varchar(20) [not null]
+  indexes { (tipo, letra, punto_venta, numero) [unique] }
+}
+
+Table rechazo {
+  id bigint [pk, increment]
+  pedido_id bigint [not null, ref: > pedido.id]
+  cliente_id integer [not null, ref: > cliente.id]
+  carga_id integer [ref: > carga.id]
+  fecha date [not null]
+  tipo varchar(10) [not null, default: 'total', note: 'total | parcial']
+  importe_rechazado numeric(14,2) [not null]
+  motivo varchar(200)
+}
+
+Table devolucion {
+  id bigint [pk, increment]
+  pedido_id bigint [ref: > pedido.id]
+  comprobante_id bigint [ref: > comprobante.id]
+  producto_id integer [not null, ref: > producto.id]
+  fecha date [not null]
+  cantidad_unidades numeric(14,3) [not null]
+  importe numeric(14,2) [not null]
+  motivo varchar(200)
+}
+
+Table liquidacion {
+  id integer [pk, increment]
+  reparto_id integer [not null, ref: > reparto.id]
+  carga_id integer [unique, ref: - carga.id]
+  fecha date [not null]
+  importe_original numeric(14,2) [not null]
+  importe_rechazos numeric(14,2) [not null, default: 0]
+  importe_devoluciones numeric(14,2) [not null, default: 0]
+  importe_cuenta_corriente numeric(14,2) [not null, default: 0]
+  importe_gastos numeric(14,2) [not null, default: 0]
+  importe_cobrado numeric(14,2) [not null, default: 0, note: 'Efectivo + transferencias + cheques + otros']
+  diferencia numeric(14,2) [note: 'GENERATED: negativo = faltante, positivo = sobrante (RN11)']
+  estado varchar(20) [not null, default: 'abierta', note: 'abierta | cerrada']
+  usuario_id integer [ref: > usuario.id]
+  fecha_cierre timestamptz
+}
+
+Table liquidacion_detalle {
+  id bigint [pk, increment]
+  liquidacion_id integer [not null, ref: > liquidacion.id]
+  concepto varchar(20) [not null, note: 'cobro | rechazo | devolucion | cuenta_corriente | gasto | ajuste']
+  medio_pago_id integer [ref: > medio_pago.id, note: 'Solo para concepto = cobro']
+  importe numeric(14,2) [not null]
+  observacion varchar(200)
+}
+
+Table gasto {
+  id bigint [pk, increment]
+  liquidacion_id integer [not null, ref: > liquidacion.id]
+  concepto varchar(100) [not null, note: 'Combustible, peajes, viáticos...']
+  importe numeric(14,2) [not null]
+}
+
+Table cobranza {
+  id bigint [pk, increment]
+  cliente_id integer [not null, ref: > cliente.id]
+  liquidacion_id integer [ref: > liquidacion.id, note: 'Si se cobró en el reparto']
+  fecha date [not null]
+  importe numeric(14,2) [not null]
+  medio_pago_id integer [not null, ref: > medio_pago.id]
+  usuario_id integer [ref: > usuario.id]
+}
+
+Table imputacion_cobranza {
+  cobranza_id bigint [pk, ref: > cobranza.id]
+  comprobante_id bigint [pk, ref: > comprobante.id]
+  importe_imputado numeric(14,2) [not null]
+}
+
+Table pago_proveedor {
+  id integer [pk, increment]
+  proveedor_id integer [not null, ref: > proveedor.id]
+  compra_id integer [ref: > compra.id]
+  fecha date [not null]
+  importe numeric(14,2) [not null]
+  medio_pago_id integer [not null, ref: > medio_pago.id]
+}
+
+// Nota: "cuenta corriente" no es tabla; en el script SQL es la vista
+// v_cuenta_corriente, calculada desde comprobante + imputacion_cobranza.
+
+TableGroup maestros {
+  sucursal
+  zona
+  vendedor
+  chofer
+  cliente
+  cliente_dia_visita
+  proveedor
+  familia_producto
+  marca
+  producto
+  lista_precios
+  precio_producto
+  rol
+  rol_permiso
+  usuario
+  deposito
+  medio_pago
+  motivo_no_compra
+}
+
+TableGroup comercial {
+  visita
+  registro_gps
+  pedido
+  pedido_detalle
+  bonificacion
+  autorizacion_bonificacion
+  configuracion_crediticia
+  autorizacion_crediticia
+  comision
+}
+
+TableGroup logistica_stock {
+  reparto
+  carga
+  carga_detalle
+  descarga
+  descarga_detalle
+  stock
+  movimiento_stock
+  compra
+  compra_detalle
+  remito_ingreso
+  remito_detalle
+}
+
+TableGroup financiero {
+  comprobante
+  rechazo
+  devolucion
+  liquidacion
+  liquidacion_detalle
+  gasto
+  cobranza
+  imputacion_cobranza
+  pago_proveedor
+}
