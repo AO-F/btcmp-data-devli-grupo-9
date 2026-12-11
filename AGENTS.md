@@ -12,6 +12,10 @@ todo desplegado en AWS. Lo que se evalúa son los puntos 1 a 5 de la consigna; e
 
 ## 2. Dónde está la verdad
 
+**Antes de empezar cada tarea y antes de abrir cada PR, leer `docs/guia_repo.md` desde `main`**
+(`git show origin/main:docs/guia_repo.md`). Es el mapa del repo: qué es cada archivo, dónde se anota cada cosa y qué
+hay que actualizar según lo que se cambió. Lo vigente es lo que está en `main`; lo de una rama es una propuesta.
+
 | Qué | Dónde | Cómo se actualiza |
 | --- | --- | --- |
 | Plan completo (fases, arquitectura, alcance) | `plan/plan.md` **en `main`** | Commit directo a `main` |
@@ -75,16 +79,8 @@ Un agente que necesite el plan para decidir algo usa esos comandos, no el archiv
 
 ## 5. Qué va en cada carpeta
 
-| Carpeta | Contenido |
-| --- | --- |
-| `plan/` | Plan y bitácora (solo en `main`, commits directos) |
-| `docs/` | Documentación del proceso e informe; `docs/img/` para diagramas y capturas |
-| `sql/00_schemas.sql` | Schemas `dw` y `auditoria` y rol `metabase_ro` |
-| `sql/transaccional/` | DER (`.dbml`), DDL sucio y DDL limpio |
-| `sql/dw/` | Un `.sql` por dimensión y por hecho, con prefijo numérico que indica el orden de ejecución; el CSV del IPC |
-| `src/` | Python: conexión (`db.py`), utilidades, perfilado, limpieza, controles y armado del DW |
-| `scripts/` | Bash: carga del dataset y pipeline |
-| `reportes/` | Salidas generadas por perfilado y controles (en markdown, sin datos sensibles) |
+El detalle carpeta por carpeta y archivo por archivo está en `docs/guia_repo.md`. No se repite acá para que no haya
+dos versiones que se desactualicen.
 
 ## 6. Convenciones de código
 
@@ -104,7 +100,8 @@ Un agente que necesite el plan para decidir algo usa esos comandos, no el archiv
 
 ## 8. Al terminar una tarea
 
-1. Actualizar `docs/resumen_proyecto.md` con qué se hizo y por qué, en pocas líneas.
-2. Si es limpieza, completar `docs/decisiones_limpieza.md` con las filas afectadas.
-3. Si cambió algo que el README muestra, actualizar el estado en el README.
-4. Abrir el PR con una descripción de qué cambia y cómo se probó.
+1. Recorrer la sección 3 de `docs/guia_repo.md` ("Qué actualizar según lo que cambiaste") y actualizar, **en el mismo
+   PR**, todo lo que aplique. Como mínimo, `docs/resumen_proyecto.md` con qué se hizo y por qué, en pocas líneas.
+2. Si se agregó, movió o borró un archivo, actualizar `docs/guia_repo.md` y el árbol del README.
+3. Abrir el PR con la plantilla (`.github/pull_request_template.md`): qué cambia, cómo se probó y qué documentos se
+   actualizaron.

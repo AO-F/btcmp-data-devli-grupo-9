@@ -37,10 +37,13 @@ Pipeline end-to-end de ingeniería y análisis de datos en **AWS (S3 + RDS Postg
 
 ## Estructura del Repositorio
 
+El detalle de cada archivo y qué hay que actualizar en cada tarea está en [docs/guia_repo.md](docs/guia_repo.md).
+
 ```text
 btcmp-data-devli-grupo-9/
 ├── README.md               # Presentación, arquitectura, índice de consigna y guía de reproducción
 ├── AGENTS.md               # Reglas de trabajo para el equipo y sus agentes de IA (CLAUDE.md lo importa)
+├── .github/                # Plantilla de pull request
 ├── plan/                   # Plan maestro del proyecto y bitácora de acuerdos del equipo
 │   ├── plan.md             # Plan completo (fuente de verdad, vive en main)
 │   └── resumen_plan.md
@@ -48,7 +51,8 @@ btcmp-data-devli-grupo-9/
 │   ├── informe.md          # Informe oficial del TP Final (puntos 5a a 5f)
 │   ├── creacion_dataset.md # Cómo se creó la base transaccional
 │   ├── decisiones_limpieza.md
-│   ├── resumen_proyecto.md
+│   ├── resumen_proyecto.md # Qué se hizo y por qué (fuente de este README)
+│   ├── guia_repo.md        # Mapa archivo por archivo y qué actualizar en cada tarea
 │   └── img/                # Diagrama de arquitectura y capturas del dashboard
 ├── docker-compose.yml      # Contenedor de Metabase (puerto 3000)
 ├── .env.example            # Plantilla de variables de entorno (sin secretos)
