@@ -1,6 +1,6 @@
 # Perfilado del schema `sucio`
 
-Generado el 2026-12-11 20:36 con `src/perfilado.py` (138 segundos).
+Generado el 2026-12-11 23:32 con `src/perfilado.py` (136 segundos).
 
 Cómo leerlo: la primera parte compara los datos con las reglas de `limpio` (`sql/transaccional/ddl_limpio.sql`) y lista lo que no las cumple. La segunda tiene una ficha por tabla: un renglón por columna y, debajo, los valores de las columnas con pocos valores distintos y las "formas" del texto (cada dígito pasa a 9 y cada letra a A). Lo que no aparece como hallazgo igual puede estar mal: los duplicados escritos distinto, los valores fuera de escala y los formatos mezclados se ven en las fichas.
 
@@ -823,7 +823,7 @@ Casi siempre es porque la columna es texto en `sucio` y la regla compara número
 | `reparto_id` | integer | integer | sí | 0 |  | 7.676 |  |  |  |
 | `deposito_id` | integer | integer |  | 0 |  | 2 |  |  |  |
 | `tipo` | character varying | character varying | sí | 0 | 0 | 2 |  |  |  |
-| `fecha_hora` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 12.675 | 2024-01-02 15:00:00+00:00 | 2025-12-31 19:38:00+00:00 |  |
+| `fecha_hora` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 12.675 | 2024-01-02 15:00:00-03:00 | 2025-12-31 19:38:00-03:00 |  |
 | `cantidad_pedidos` | integer | integer |  | 0 |  | 75 | 1 | 122 | 16,58 |
 | `peso_total_kg` | numeric | numeric |  | 0 |  | 14.250 | 0,03 | 23.179,81 | 1.052,89 |
 | `importe_total` | numeric | numeric |  | 0 |  | 14.340 | 0,00 | 20.358.805,66 | 2.012.753,30 |
@@ -851,7 +851,7 @@ Casi siempre es porque la columna es texto en `sucio` y la regla compara número
 | `id` | bigint | bigint | sí | 0 |  | 438.950 |  |  |  |
 | `vendedor_id` | integer | integer | sí | 0 |  | 31 |  |  |  |
 | `cliente_id` | integer | integer | sí | 0 |  | 4.440 |  |  |  |
-| `fecha_hora` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 426.236 | 2024-01-02 08:06:00+00:00 | 2026-01-01 00:27:30+00:00 |  |
+| `fecha_hora` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 426.236 | 2024-01-02 08:06:00-03:00 | 2026-01-01 00:27:30-03:00 |  |
 | `duracion_seg` | integer | integer |  | 0 |  | 1.224 | -778 | 779 | 331,85 |
 | `latitud` | numeric | numeric |  | 4.390 (1,0 %) |  | 99.238 | -27,58 | -27,31 | -27,46 |
 | `longitud` | numeric | numeric |  | 4.390 (1,0 %) |  | 157.713 | -59,05 | -58,57 | -58,89 |
@@ -871,7 +871,7 @@ Casi siempre es porque la columna es texto en `sucio` y la regla compara número
 | --- | --- | --- | :---: | ---: | ---: | ---: | --- | --- | ---: |
 | `id` | bigint | bigint | sí | 0 |  | 351.226 |  |  |  |
 | `vendedor_id` | integer | integer | sí | 0 |  | 31 |  |  |  |
-| `fecha_hora` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 301.763 | 2024-01-02 08:00:01+00:00 | 2025-12-31 19:31:29+00:00 |  |
+| `fecha_hora` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 301.763 | 2024-01-02 08:00:01-03:00 | 2025-12-31 19:31:29-03:00 |  |
 | `latitud` | numeric | numeric | sí | 0 |  | 87.528 | -27,58 | 0,00 | -27,33 |
 | `longitud` | numeric | numeric | sí | 0 |  | 145.754 | -59,05 | 0,00 | -58,60 |
 
@@ -1179,8 +1179,8 @@ Casi siempre es porque la columna es texto en `sucio` y la regla compara número
 | `porcentaje_autorizado` | numeric | numeric |  | 1.541 (4,1 %) |  | 631 | 0,00 | 70,00 | 15,52 |
 | `estado` | character varying | character varying | sí | 0 | 0 | 4 |  |  |  |
 | `usuario_id` | integer | integer |  | 0 |  | 3 |  |  |  |
-| `fecha_solicitud` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 33.677 | 2024-01-02 08:23:15+00:00 | 2025-12-31 22:28:25+00:00 |  |
-| `fecha_resolucion` | timestamp with time zone | timestamp with time zone |  | 0 |  | 32.385 | 2024-01-02 09:08:15+00:00 | 2025-12-31 22:30:25+00:00 |  |
+| `fecha_solicitud` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 33.677 | 2024-01-02 08:23:15-03:00 | 2025-12-31 22:28:25-03:00 |  |
+| `fecha_resolucion` | timestamp with time zone | timestamp with time zone |  | 0 |  | 32.385 | 2024-01-02 09:08:15-03:00 | 2025-12-31 22:30:25-03:00 |  |
 
 **`estado`: valores y cuántas veces aparece cada uno**
 
@@ -1211,8 +1211,8 @@ Casi siempre es porque la columna es texto en `sucio` y la regla compara número
 | `importe_solicitado` | numeric | numeric |  | 0 |  | 14.091 | 357,53 | 11.295.005,12 | 318.595,19 |
 | `estado` | character varying | character varying | sí | 0 | 0 | 3 |  |  |  |
 | `usuario_id` | integer | integer |  | 0 |  | 2 |  |  |  |
-| `fecha_solicitud` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 14.082 | 2024-01-17 19:24:56+00:00 | 2025-12-31 22:29:25+00:00 |  |
-| `fecha_resolucion` | timestamp with time zone | timestamp with time zone |  | 0 |  | 12.963 | 2024-01-17 20:08:56+00:00 | 2025-12-31 23:23:25+00:00 |  |
+| `fecha_solicitud` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 14.082 | 2024-01-17 19:24:56-03:00 | 2025-12-31 22:29:25-03:00 |  |
+| `fecha_resolucion` | timestamp with time zone | timestamp with time zone |  | 0 |  | 12.963 | 2024-01-17 20:08:56-03:00 | 2025-12-31 23:23:25-03:00 |  |
 
 **`motivo`: valores y cuántas veces aparece cada uno**
 
@@ -1257,7 +1257,7 @@ Casi siempre es porque la columna es texto en `sucio` y la regla compara número
 | --- | --- | --- | :---: | ---: | ---: | ---: | --- | --- | ---: |
 | `id` | integer | integer | sí | 0 |  | 14.297 |  |  |  |
 | `carga_id` | integer | integer | sí | 0 |  | 14.297 |  |  |  |
-| `fecha_hora` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 12.558 | 2024-01-04 08:01:00+00:00 | 2025-12-31 09:27:00+00:00 |  |
+| `fecha_hora` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 12.558 | 2024-01-04 08:01:00-03:00 | 2025-12-31 09:27:00-03:00 |  |
 | `usuario_id` | integer | integer |  | 0 |  | 3 |  |  |  |
 | `estado` | character varying | character varying | sí | 0 | 0 | 1 |  |  |  |
 
@@ -1344,7 +1344,7 @@ Casi siempre es porque la columna es texto en `sucio` y la regla compara número
 | `id` | bigint | bigint | sí | 0 |  | 1.339.656 |  |  |  |
 | `producto_id` | integer | integer | sí | 0 |  | 990 |  |  |  |
 | `deposito_id` | integer | integer | sí | 0 |  | 2 |  |  |  |
-| `fecha_hora` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 89.968 | 2024-01-01 07:00:00+00:00 | 2025-12-31 19:58:00+00:00 |  |
+| `fecha_hora` | timestamp with time zone | timestamp with time zone | sí | 0 |  | 89.968 | 2024-01-01 07:00:00-03:00 | 2025-12-31 19:58:00-03:00 |  |
 | `cantidad` | numeric | numeric | sí | 0 |  | 1.228 | -7.680,00 | 46.560,00 | 0,51 |
 | `tipo` | character varying | character varying | sí | 0 | 0 | 15 |  |  |  |
 | `carga_id` | integer | integer |  | 142.408 (10,6 %) |  | 14.345 |  |  |  |
@@ -1518,7 +1518,7 @@ Casi siempre es porque la columna es texto en `sucio` y la regla compara número
 | `diferencia` | numeric | numeric |  | 0 |  | 1.605 | -60.595,61 | 9.314,55 | -390,21 |
 | `estado` | character varying | character varying | sí | 0 | 0 | 1 |  |  |  |
 | `usuario_id` | integer | integer |  | 43 (0,3 %) |  | 2 |  |  |  |
-| `fecha_cierre` | timestamp with time zone | timestamp with time zone |  | 0 |  | 13.931 | 2024-01-04 11:06:00+00:00 | 2025-12-31 18:42:00+00:00 |  |
+| `fecha_cierre` | timestamp with time zone | timestamp with time zone |  | 0 |  | 13.931 | 2024-01-04 11:06:00-03:00 | 2025-12-31 18:42:00-03:00 |  |
 
 **`estado`: valores y cuántas veces aparece cada uno**
 
