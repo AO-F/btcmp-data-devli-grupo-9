@@ -12,6 +12,7 @@
 
 ## 1. Infraestructura en AWS y Carga Inicial (`sucio`)
 - *(Completar al cerrar Fases 0–4)*
+- **Zona horaria:** las fechas con hora del dataset vienen sin zona y son hora argentina. La RDS usa UTC por defecto, así que la primera carga las dejó corridas 3 horas (se detectó al ver visitas entre las 5 y las 9 de la mañana). `scripts/cargar_dataset.sh` ahora fija la zona `America/Argentina/Buenos_Aires` para la carga y como predeterminada de la base, y `sucio` se vuelve a cargar.
 
 ## 2. Perfilado y Limpieza de Datos (`sucio` → `limpio`) — en curso
 - **Base común de código:** `src/db.py` arma la conexión desde el `.env`, lee tablas grandes por bloques, escribe en `limpio` con `COPY` y vacía `limpio` y `auditoria` para poder correr la limpieza de nuevo desde cero. `src/utils.py` convierte montos y fechas escritos como texto, normaliza texto y arma las filas de `auditoria.descartes`.
