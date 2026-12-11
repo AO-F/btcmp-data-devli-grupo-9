@@ -13,8 +13,10 @@
 ## 1. Infraestructura en AWS y Carga Inicial (`sucio`)
 - *(Completar al cerrar Fases 0–4)*
 
-## 2. Perfilado y Limpieza de Datos (`sucio` → `limpio`)
-- *(Completar al cerrar Fases 6–8)*
+## 2. Perfilado y Limpieza de Datos (`sucio` → `limpio`) — en curso
+- **Base común de código:** `src/db.py` arma la conexión desde el `.env`, lee tablas grandes por bloques, escribe en `limpio` con `COPY` y vacía `limpio` y `auditoria` para poder correr la limpieza de nuevo desde cero. `src/utils.py` convierte montos y fechas escritos como texto, normaliza texto y arma las filas de `auditoria.descartes`.
+- **Perfilado:** `src/perfilado.py` saca una ficha de cada columna de las 47 tablas de `sucio` (nulos, vacíos, valores distintos, mínimo y máximo, valores más frecuentes y "formas" del texto) y compara los datos con las reglas de `limpio`: obligatorios, únicos, valores permitidos y referencias a otras tablas. Toda la cuenta la hace la base, así que entra en la EC2 de 2 GB. Escribe `reportes/perfilado.md`.
+- *(Completar con los hallazgos principales del perfilado y las decisiones de limpieza)*
 
 ## 3. Construcción del Modelo Estrella (`limpio` → `dw`)
 - *(Completar al cerrar Fase 9)*

@@ -83,14 +83,19 @@ pip install -r requirements.txt
 cp .env.example .env   # completar credenciales reales de RDS y bucket S3
 
 # 2. Descargar dataset desde S3 y poblar el schema sucio (una sola vez)
+set -a && source .env && set +a   # exporta las variables PG* para psql y los scripts
 ./scripts/cargar_dataset.sh
 
-# 3. Preparar schemas (limpio, dw, auditoria), perfilar, limpiar, validar y construir DW
-python src/perfilado.py
+# 3. Crear los schemas limpio, dw y auditoria (una sola vez)
+psql -f sql/00_schemas.sql
+psql -f sql/transaccional/ddl_limpio.sql
+
+# 4. Perfilar, limpiar, validar y construir el DW
+python src/perfilado.py           # -> reportes/perfilado.md
 python src/run_limpieza.py
 python src/controles.py
 python src/build_dw.py
 
-# 4. Levantar Metabase en http://IP_PUBLICA_EC2:3000
+# 5. Levantar Metabase en http://IP_PUBLICA_EC2:3000
 docker compose up -d
 ```
