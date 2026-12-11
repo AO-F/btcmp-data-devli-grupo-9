@@ -40,7 +40,7 @@
 
 ## 5d. Herramientas, servicios y lenguajes utilizados
 
-- **PostgreSQL 16 & SQL:** Base transaccional (`sucio` / `limpio`) y Data Warehouse (`dw`).
+- **PostgreSQL 18 & SQL:** Base transaccional (`sucio` / `limpio`) y Data Warehouse (`dw`).
 - **Python (`pandas`, `SQLAlchemy`, `psycopg`):** Perfilado, limpieza por bloques, auditoría de descartes y controles de conciliación.
 - **Metabase (en Docker Compose):** Visualización y dashboards interactivos.
 - **AWS (RDS, EC2, S3, IAM, VPC Security Groups):** Infraestructura cloud y almacenamiento seguro del dataset.
