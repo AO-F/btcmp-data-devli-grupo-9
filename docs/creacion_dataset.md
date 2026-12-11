@@ -160,7 +160,7 @@ El dataset no se versiona en Git: se guarda en un bucket privado de S3 y la carg
 
 ## 7. Validaciones realizadas
 
-- **Carga completa** del schema `sucio` en PostgreSQL 16 desde cero.
+- **Carga completa** del schema `sucio` en PostgreSQL 16 desde cero. La RDS del proyecto usa PostgreSQL 18; el dataset no usa nada que cambie entre versiones (la columna calculada de `liquidacion` está declarada como `STORED`).
 - **Datos sin ensuciar contra el DDL estricto:** entran completos, con todas las claves foráneas, CHECK y UNIQUE. La única excepción son 356 líneas del mes real con cantidad negativa, que ya venían así en la exportación del ERP.
 - **Continuidad:** febrero (real) empalma con enero y marzo (simulados) en pedidos, ticket y líneas por pedido.
 - **Coherencia:** estacionalidad e inflación revisadas por categoría y por mes, y la liquidación cierra en todas las cargas.

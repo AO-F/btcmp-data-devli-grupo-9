@@ -18,7 +18,7 @@ Pipeline end-to-end de ingeniería y análisis de datos en **AWS (S3 + RDS Postg
 1. **Base de datos transaccional (OLTP):** 47 tablas relacionales (con relaciones `1:N` y `N:N` como `pedido_detalle`, `stock` e `imputacion_cobranza`) y ~6M de registros → ver [docs/informe.md](docs/informe.md) y `sql/transaccional/`.
 2. **Desnormalización y Modelo Estrella (OLAP):** Schema `dw` con dimensiones (`dim_fecha` + IPC, `dim_cliente`, `dim_producto`, `dim_vendedor`, `dim_reparto`) y hechos (`fact_ventas`, `fact_pedidos`, `fact_visitas`, `fact_liquidaciones`) → ver [docs/informe.md](docs/informe.md) y `sql/dw/`.
 3. **Business Intelligence (Metabase):** Dashboard parametrizado conectado con usuario de solo lectura (`metabase_ro`) exclusivamente al schema `dw` → ver capturas en `docs/img/`.
-4. **Despliegue Cloud en AWS:** Bucket privado en **S3** + **RDS PostgreSQL 16** privada + **EC2 Amazon Linux 2023** con Docker Compose → ver `docker-compose.yml` y `scripts/`.
+4. **Despliegue Cloud en AWS:** Bucket privado en **S3** + **RDS PostgreSQL 18** privada + **EC2 Amazon Linux 2023** con Docker Compose → ver `docker-compose.yml` y `scripts/`.
 5. **Informe completo, links y credenciales de acceso docente:** ver [docs/informe.md](docs/informe.md).
 
 ---
