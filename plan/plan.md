@@ -88,7 +88,7 @@ Aurora and RDS → Databases → Create database → \*\*Full configuration\*\* 
 | Opción de la consola | Valor |
 | --- | --- |
 | Creation method | Full configuration (en consolas viejas: Standard create) |
-| Engine | PostgreSQL, versión 16.x |
+| Engine | PostgreSQL, versión 18.x |
 | Templates | Free tier (si aparece) |
 | Availability | Single-AZ |
 | DB instance identifier | `distribudata-db` |
@@ -130,7 +130,7 @@ La EC2 es la máquina del equipo en la nube: desde ahí se carga el dataset, se 
 
 ```bash
 sudo dnf update -y
-sudo dnf install -y postgresql16 git unzip python3-pip docker
+sudo dnf install -y postgresql18 git unzip python3-pip docker
 sudo systemctl enable --now docker
 sudo usermod -aG docker ec2-user   # salir y volver a entrar para que tome efecto
 
@@ -205,7 +205,7 @@ tp-final/
 ├── .gitignore              # .env, *.pem, venv/, datos descargados
 ├── requirements.txt        # pandas, sqlalchemy, psycopg[binary], python-dotenv
 ├── sql/
-│   ├── 00_schemas.sql      # schemas limpio, dw y auditoria; rol de solo lectura
+│   ├── 00_schemas.sql      # schemas dw y auditoria; rol de solo lectura (limpio lo crea ddl_limpio.sql)
 │   ├── transaccional/      # DDL del modelo (ddl_limpio.sql) y DBML
 │   └── dw/                 # un .sql por dimensión y por hecho
 ├── src/

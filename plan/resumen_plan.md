@@ -9,7 +9,7 @@
 
 - **Región única:** `us-east-1` (Norte de Virginia).
 - **AWS S3 (`distribudata-dataset-g9-btcmp`):** Bucket privado donde vive `distribudata_dataset.zip` (y respaldos). **Los datos nunca se suben a Git.**
-- **AWS RDS PostgreSQL 16 (`distribudata-db`):** Instancia `db.t4g.micro` / `db.t3.micro`, 20 GiB `gp3`, Single-AZ, **sin acceso público** (`sg-rds-distribudata` solo acepta tráfico `5432` desde `sg-ec2-distribudata`). Base `distribudata` con **3 schemas**:
+- **AWS RDS PostgreSQL 18 (`distribudata-db`):** Instancia `db.t4g.micro` / `db.t3.micro`, 20 GiB `gp3`, Single-AZ, **sin acceso público** (`sg-rds-distribudata` solo acepta tráfico `5432` desde `sg-ec2-distribudata`). Base `distribudata` con **3 schemas**:
   1. `sucio`: ~6 millones de filas en 47 tablas cargadas una sola vez con `cargar.sh`. **Inmutable.**
   2. `limpio`: mismo modelo con `ddl_estricto.sql` (`PK`, `FK`, `UNIQUE`, `CHECK`, `NOT NULL`). Escrito por los scripts Python de `src/limpieza/`.
   3. `dw`: Modelo Estrella (5 dimensiones + tablas de hechos, con IPC INDEC en `dim_fecha` para deflactar a pesos reales de dic-2025).
@@ -59,3 +59,4 @@
 | :--- | :--- | :--- | :--- |
 | 2026-12-09 | Equipo Grupo 9 | Adopción del Plan Distribudata (`sucio` → `limpio` → `dw` en AWS S3 + RDS + EC2 + Metabase) y estructura oficial del repositorio. | Inicio de Etapa 1 |
 | 2026-12-09 | Equipo Grupo 9 | El plan vive solo en `main` y se actualiza con commits directos; se renombra a `plan/plan.md`. Las ramas de trabajo no tocan `plan/`. | Se deja de usar la rama `plan` |
+| 2026-12-11 | Equipo Grupo 9 | La RDS quedó creada con PostgreSQL 18: el plan pasa de 16 a 18 y la EC2 instala el cliente `postgresql18`. El dataset es compatible (probado en 16). | Instalar `postgresql18` en la EC2 |
