@@ -66,7 +66,7 @@ btcmp-data-devli-grupo-9/
 │   ├── db.py               # Conexión centralizada a RDS y carga rápida por COPY
 │   ├── utils.py            # Parsers de fechas, montos y normalización de texto
 │   ├── perfilado.py        # Diagnóstico de datos sucios -> reportes/perfilado.md
-│   ├── limpieza/           # Módulos por dominio: maestros, pedidos, financiero, operaciones
+│   ├── limpieza/           # Un módulo por grupo de tablas (hoy: preventa_pedidos.py)
 │   ├── run_limpieza.py     # Orquestador completo de limpieza (sucio -> limpio)
 │   ├── controles.py        # Conciliación y control de calidad -> reportes/controles.md
 │   └── build_dw.py         # Construcción del Modelo Estrella (limpio -> dw)
