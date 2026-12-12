@@ -17,7 +17,7 @@
 ## 2. Perfilado y Limpieza de Datos (`sucio` → `limpio`) — en curso
 - **Base común de código:** `src/db.py` arma la conexión desde el `.env`, lee tablas grandes por bloques, escribe en `limpio` con `COPY` y vacía `limpio` y `auditoria` para poder correr la limpieza de nuevo desde cero. `src/utils.py` convierte montos y fechas escritos como texto, normaliza texto y arma las filas de `auditoria.descartes`.
 - **Perfilado:** `src/perfilado.py` saca una ficha de cada columna de las 47 tablas de `sucio` (nulos, vacíos, valores distintos, mínimo y máximo, valores más frecuentes y "formas" del texto) y compara los datos con las reglas de `limpio`: obligatorios, únicos, valores permitidos y referencias a otras tablas. Toda la cuenta la hace la base, así que entra en la EC2 de 2 GB. Escribe `reportes/perfilado.md`.
-- *(Completar con los hallazgos principales del perfilado y las decisiones de limpieza)*
+- **Familias de productos (`familia_producto`):** se identificaron 4 equivalencias aprobadas: 29→32 (YERBAS → YERBA MATE), 30→14 (Galletitas → GALLETITAS), 31→13 (FIDEOS SECOS → FIDEOS) y 33→8 (CERVEZAS → CERVEZA). La transformación reduce las 33 familias originales a 29 canónicas y genera el mapa de equivalencias para `auditoria.mapa_duplicados`. También se definió la clasificación de 10 productos que tenían `familia_id` nulo. Se conservaron las categorías `MULTICATEGORIA` y `SIN AGRUPACIÓN`. La lógica fue validada en Python; la carga en `limpio` queda pendiente.
 
 ## 3. Construcción del Modelo Estrella (`limpio` → `dw`)
 - *(Completar al cerrar Fase 9)*
