@@ -269,6 +269,12 @@ def limpiar_pedido(clientes_validos, cliente_pedido, fuente_cliente):
         bo = bo.where(~(dos & bo.isna()), b - n)
         anotar(t, "dos importes rotos -> reconstruidos desde los renglones", dos.sum())
 
+    # Neto que no cierra con bruto - bonificación: bruto y bonificación coinciden con los
+    # renglones, el neto no. Se recalcula.
+    no_cierra = b.notna() & bo.notna() & n.notna() & ((n - (b - bo)).abs() > 0.05)
+    n = n.where(~no_cierra, b - bo)
+    anotar(t, "importe_neto distinto de bruto - bonificación -> recalculado", no_cierra.sum())
+
     p["importe_bruto"], p["importe_bonificacion"], p["importe_neto"] = b.round(2), bo.round(2), n.round(2)
     sin_importe = p[["importe_bruto", "importe_bonificacion", "importe_neto"]].isna().any(axis=1)
     descartar(p[sin_importe], t, "importes irrecuperables")
