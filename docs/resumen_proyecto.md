@@ -21,6 +21,7 @@
 - **Marcas (`marca`):** se identificó una equivalencia por diferencia de mayúsculas: 111 (`Marolio`) → 64 (`MAROLIO`). Se conserva el ID 64, reduciendo las 114 marcas originales a 113 canónicas. La transformación genera el mapa de equivalencias para `auditoria.mapa_duplicados` y fue validada en Python. La carga en `limpio` queda pendiente.
 - **Productos (`producto`):** se corrigieron 10 pesos negativos convirtiéndolos a valores positivos y se reconstruyeron las unidades por bulto de 4 registros a partir de sus descripciones. Se asignaron las familias previamente aprobadas a 10 productos que no tenían clasificación. Se unificaron 6 pares duplicados, conservando los IDs canónicos 217, 363, 515, 875, 893 y 967, y generando sus equivalencias para `auditoria.mapa_duplicados`. La transformación fue validada en Python: 996 productos originales → 990 canónicos. La carga en `limpio` queda pendiente.
 - **bonificacion:** limpieza implementada y validada. Se conservaron los 1.439 registros, incluidos los valores nulos opcionales. Sin vigencias invertidas ni remapeos de productos necesarios.
+- **deposito:** limpieza implementada y validada. Se conservaron los dos depósitos originales y sus referencias a sucursales, ambas válidas.
 
 ## 3. Construcción del Modelo Estrella (`limpio` → `dw`)
 - *(Completar al cerrar Fase 9)*
