@@ -20,6 +20,8 @@
 - **Familias de productos (`familia_producto`):** se identificaron 4 equivalencias aprobadas: 29→32 (YERBAS → YERBA MATE), 30→14 (Galletitas → GALLETITAS), 31→13 (FIDEOS SECOS → FIDEOS) y 33→8 (CERVEZAS → CERVEZA). La transformación reduce las 33 familias originales a 29 canónicas y genera el mapa de equivalencias para `auditoria.mapa_duplicados`. También se definió la clasificación de 10 productos que tenían `familia_id` nulo. Se conservaron las categorías `MULTICATEGORIA` y `SIN AGRUPACIÓN`. La lógica fue validada en Python; la carga en `limpio` queda pendiente.
 - **Marcas (`marca`):** se identificó una equivalencia por diferencia de mayúsculas: 111 (`Marolio`) → 64 (`MAROLIO`). Se conserva el ID 64, reduciendo las 114 marcas originales a 113 canónicas. La transformación genera el mapa de equivalencias para `auditoria.mapa_duplicados` y fue validada en Python. La carga en `limpio` queda pendiente.
 
+- **Productos (`producto`):** se corrigieron 10 pesos negativos convirtiéndolos a valores positivos y se reconstruyeron las unidades por bulto de 4 registros a partir de sus descripciones. Se asignaron las familias previamente aprobadas a 10 productos que no tenían clasificación. Se unificaron 6 pares duplicados, conservando los IDs canónicos 217, 363, 515, 875, 893 y 967, y generando sus equivalencias para `auditoria.mapa_duplicados`. La transformación fue validada en Python: 996 productos originales → 990 canónicos. La carga en `limpio` queda pendiente.
+
 ## 3. Construcción del Modelo Estrella (`limpio` → `dw`)
 - *(Completar al cerrar Fase 9)*
 
