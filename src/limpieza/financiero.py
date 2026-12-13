@@ -1,23 +1,42 @@
-"""Limpieza del bloque financiero (sucio -> limpio):
-  1. liquidacion
-  2. liquidacion_detalle
-  3. gasto
-  4. comprobante
-  5. cobranza
-  6. imputacion_cobranza
+"""Limpieza del bloque 5: financiero (`sucio` -> `limpio`).
 
-Todas las decisiones están respaldadas por consultas en RDS y documentadas en
-`04_conclusiones_y_decisiones.md`.
+Tablas, en orden de carga (padres antes que hijas, como en el DDL):
+    liquidacion, liquidacion_detalle, gasto,
+    comprobante, cobranza, imputacion_cobranza
 
-Uso desde la raíz del repo (una vez copiado a `src/limpieza/financiero.py`):
-  # Probar sin escribir nada en RDS (usando padres de `sucio` si aún no se corrió maestros/pedidos):
-  python -m src.limpieza.financiero --dry-run --padres-sucio
+Decisiones de nivel 1 documentadas en `docs/decisiones_limpieza.md`:
+- liquidacion, liquidacion_detalle y gasto: cuadre 100 % verificado en RDS, sin duplicados;
+  en `liquidacion` se omite la columna `diferencia` (GENERATED ALWAYS AS STORED).
+- comprobante: normaliza FCVTA -> FC y DVVTA -> NC; parsea fechas (incl. DDMMYYYY) y repara
+  años corruptos (2014, 2052, 2205, 2502) desde `pedido`; reconstruye los 769 montos basura
+  (FC desde `pedido.importe_neto`, NC desde `devolucion` / `rechazo`); deduplica por
+  UNIQUE (tipo, letra, punto_venta, numero) guardando `entidad = 'comprobante'` en
+  `auditoria.mapa_duplicados`.
+- cobranza: parsea montos y reconstruye los 572 basura desde `imputacion_cobranza`
+  (100 % exacto); repara las 88 fechas con año corrupto desde `liquidacion` / `comprobante`;
+  deduplica copias reales por (cliente, liquidacion, fecha, importe, medio_pago, comprobante)
+  conservando intactas las cuotas parciales legítimas, y guarda `entidad = 'cobranza'` en
+  `auditoria.mapa_duplicados`.
+- imputacion_cobranza: remapea `cobranza_id` y `comprobante_id`, descarta los 113 huérfanos
+  (>2M) y colisiones de PK generadas por duplicados en `auditoria.descartes`.
 
-  # Probar sin escribir nada contra los padres reales ya cargados en `limpio`:
-  python -m src.limpieza.financiero --dry-run
+Nunca modifica `sucio`. Es idempotente: antes de escribir vacía solo sus 6 tablas y sus
+filas de auditoría (si `limpio.devolucion` tiene datos, se frena salvo `--forzar`).
 
-  # Ejecutar carga real en `limpio` y `auditoria`:
-  python -m src.limpieza.financiero
+Uso desde la raíz del repo:
+    # Simulacro sin escribir nada (cuando aún no se cargaron padres en limpio):
+    python src/limpieza/financiero.py --dry-run --padres-sucio
+
+    # Simulacro contra los padres reales ya cargados en limpio:
+    python src/limpieza/financiero.py --dry-run
+
+    # Carga definitiva en limpio y auditoria:
+    python src/limpieza/financiero.py
+    python src/limpieza/financiero.py --forzar
+
+Desde `run_limpieza.py`:
+    from limpieza import financiero
+    financiero.limpiar()
 """
 
 import argparse
@@ -27,13 +46,13 @@ from pathlib import Path
 
 import pandas as pd
 
-# Permite importar `db` y `utils` tanto si se corre como módulo o script suelto
+# Permite correr el archivo directo (`python src/limpieza/financiero.py`) o como módulo
 _SRC_DIR = Path(__file__).resolve().parent.parent
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-from db import copy_df, leer
-from utils import (
+from db import conectar, copy_df, ejecutar, leer  # noqa: E402
+from utils import (  # noqa: E402
     FORMATOS_FECHA,
     descartes,
     fuera_de_rango,
@@ -41,6 +60,28 @@ from utils import (
     parse_fecha,
     parse_monto,
 )
+
+# Orden de carga = orden del DDL de limpio
+TABLAS = [
+    "liquidacion",
+    "liquidacion_detalle",
+    "gasto",
+    "comprobante",
+    "cobranza",
+    "imputacion_cobranza",
+]
+
+TABLAS_CON_ID = [
+    "liquidacion",
+    "liquidacion_detalle",
+    "gasto",
+    "comprobante",
+    "cobranza",
+]
+
+ENTIDADES_MAPA = ["comprobante", "cobranza"]
+
+PADRES_EXTERNOS = ["reparto", "carga", "cliente", "pedido", "medio_pago", "usuario"]
 
 FORMATOS_FECHA_EXT = FORMATOS_FECHA + ["%d%m%Y"]
 
@@ -80,7 +121,9 @@ COLS_COBRANZA = [
 COLS_IMPUTACION = ["cobranza_id", "comprobante_id", "importe_imputado"]
 
 
-# --------------------------------------------------------------------------- helpers
+# ---------------------------------------------------------------------------
+# Helpers de infraestructura (vaciado seguro, secuencias, mapas, fechas)
+# ---------------------------------------------------------------------------
 
 def _cargar_mapa(entidad):
     df_m = leer(
@@ -88,6 +131,83 @@ def _cargar_mapa(entidad):
         {"e": entidad},
     )
     return dict(zip(df_m["id_viejo"], df_m["id_bueno"]))
+
+
+def _exigir_padres_cargados():
+    """Frena con un aviso claro si falta cargar alguna tabla padre externa en `limpio`."""
+    vacias = [
+        t for t in PADRES_EXTERNOS
+        if not leer(f"select exists (select 1 from limpio.{t}) as hay").loc[0, "hay"]
+    ]
+    if vacias:
+        raise RuntimeError(
+            f"Faltan cargar tablas padre en limpio: {', '.join(vacias)}.\n"
+            "Cargá esos bloques primero, o probá con --dry-run --padres-sucio."
+        )
+
+
+def _tablas_hijas_de_otros():
+    """Tablas de `limpio` fuera de este bloque que dependen directa o indirectamente de él."""
+    fks = leer(
+        "select hija.relname as hija, padre.relname as padre "
+        "from pg_constraint c "
+        "join pg_class hija on hija.oid = c.conrelid "
+        "join pg_class padre on padre.oid = c.confrelid "
+        "where c.contype = 'f' and c.connamespace = 'limpio'::regnamespace"
+    )
+    alcanzadas = set(TABLAS)
+    pendientes = list(TABLAS)
+    while pendientes:
+        padre = pendientes.pop()
+        for hija in fks.loc[fks["padre"] == padre, "hija"]:
+            if hija not in alcanzadas:
+                alcanzadas.add(hija)
+                pendientes.append(hija)
+    return sorted(alcanzadas - set(TABLAS))
+
+
+def vaciar(forzar=False):
+    """Vacía solo las 6 tablas de este bloque y sus filas de auditoría.
+
+    Si alguna tabla de otro bloque que depende de estas (ej. `limpio.devolucion`)
+    tiene datos, frena sin borrar nada salvo que se pase `forzar=True`.
+    """
+    con_datos = {}
+    for tabla in _tablas_hijas_de_otros():
+        filas = int(leer(f"select count(*) as n from limpio.{tabla}").loc[0, "n"])
+        if filas:
+            con_datos[tabla] = filas
+
+    if con_datos and not forzar:
+        detalle = "\n".join(f"  - limpio.{t}: {n:,} filas" for t, n in con_datos.items())
+        raise RuntimeError(
+            "No se vació nada. Estas tablas de otros bloques dependen de Financiero "
+            "y ya tienen datos; si se sigue, se vacían en cascada:\n"
+            f"{detalle}\n"
+            "Avisá al equipo y volvé a correr con --forzar."
+        )
+
+    with conectar() as con:
+        con.execute(f"truncate {', '.join(f'limpio.{t}' for t in TABLAS)} cascade")
+        con.execute("delete from auditoria.descartes where tabla = any(%s)", (TABLAS,))
+        con.execute(
+            "delete from auditoria.mapa_duplicados where entidad = any(%s)",
+            (ENTIDADES_MAPA,),
+        )
+
+    if con_datos:
+        print("Atención: también se vaciaron en cascada estas tablas de otros bloques:")
+        for tabla, filas in con_datos.items():
+            print(f"  - limpio.{tabla} ({filas:,} filas)")
+
+
+def _ajustar_identidad(tabla):
+    """Sincroniza la secuencia IDENTITY de `limpio.{tabla}.id` al máximo cargado."""
+    ejecutar(
+        f"select setval(pg_get_serial_sequence('limpio.{tabla}', 'id'), "
+        f"coalesce((select max(id) from limpio.{tabla}), 1), "
+        f"(select count(*) > 0 from limpio.{tabla}))"
+    )
 
 
 def _extraer_mes_dia(texto):
@@ -118,6 +238,8 @@ def _reparar_fecha_anio_corrupto(texto_orig, ref_fecha, permitir_salto_anio=Fals
         anio = ref_ts.year
         if permitir_salto_anio and mes < ref_ts.month and (ref_ts.month - mes) >= 6:
             anio += 1
+        elif not permitir_salto_anio and mes > ref_ts.month and (mes - ref_ts.month) >= 6:
+            anio -= 1
         try:
             candidata = pd.Timestamp(year=anio, month=mes, day=dia)
             if not fuera_de_rango(pd.Series([candidata])).iloc[0]:
@@ -136,12 +258,22 @@ def _guardar_auditoria(df_desc, df_mapa, dry_run):
         copy_df(df_mapa, "mapa_duplicados", schema="auditoria")
 
 
-# --------------------------------------------------------------------------- 1. liquidacion
+def _anotar_descartes(resumen, tabla, df_desc):
+    if df_desc.empty:
+        return
+    for motivo, cant in df_desc["motivo"].value_counts().items():
+        resumen[f"{tabla}: descartadas ({motivo})"] = int(cant)
 
-def limpiar_liquidacion(dry_run=False, usar_padres_sucio=False):
+
+# ---------------------------------------------------------------------------
+# 1. liquidacion
+# ---------------------------------------------------------------------------
+
+def limpiar_liquidacion(resumen, dry_run=False, usar_padres_sucio=False):
     schema_padres = "sucio" if usar_padres_sucio else "limpio"
     df = leer("select * from sucio.liquidacion order by id")
     n_sucio = len(df)
+    resumen["liquidacion: filas en sucio"] = n_sucio
 
     repartos_ok = set(leer(f"select id from {schema_padres}.reparto")["id"])
     cargas_ok = set(leer(f"select id from {schema_padres}.carga")["id"])
@@ -162,8 +294,11 @@ def limpiar_liquidacion(dry_run=False, usar_padres_sucio=False):
     df_final = df[COLS_LIQUIDACION].copy()
     df_desc = pd.concat(lista_desc, ignore_index=True) if lista_desc else pd.DataFrame()
 
-    assert n_sucio == len(df_final) + len(df_desc)
-    print(f"[liquidacion] sucio={n_sucio} | limpio={len(df_final)} | descartes={len(df_desc)}")
+    assert n_sucio == len(df_final) + len(df_desc), (
+        f"No cierra liquidacion: {n_sucio} != {len(df_final)} + {len(df_desc)}"
+    )
+    _anotar_descartes(resumen, "liquidacion", df_desc)
+    resumen["liquidacion: filas cargadas"] = len(df_final)
 
     if not dry_run:
         copy_df(df_final, "liquidacion", schema="limpio")
@@ -172,12 +307,17 @@ def limpiar_liquidacion(dry_run=False, usar_padres_sucio=False):
     return df_final, df_desc
 
 
-# --------------------------------------------------------------------------- 2. liquidacion_detalle
+# ---------------------------------------------------------------------------
+# 2. liquidacion_detalle
+# ---------------------------------------------------------------------------
 
-def limpiar_liquidacion_detalle(dry_run=False, usar_padres_sucio=False, liq_ids_override=None):
+def limpiar_liquidacion_detalle(
+    resumen, dry_run=False, usar_padres_sucio=False, liq_ids_override=None
+):
     schema_padres = "sucio" if usar_padres_sucio else "limpio"
     df = leer("select * from sucio.liquidacion_detalle order by id")
     n_sucio = len(df)
+    resumen["liquidacion_detalle: filas en sucio"] = n_sucio
 
     liq_ok = (
         set(liq_ids_override)
@@ -201,10 +341,11 @@ def limpiar_liquidacion_detalle(dry_run=False, usar_padres_sucio=False, liq_ids_
     df_final = df[COLS_LIQUIDACION_DETALLE].copy()
     df_desc = pd.concat(lista_desc, ignore_index=True) if lista_desc else pd.DataFrame()
 
-    assert n_sucio == len(df_final) + len(df_desc)
-    print(
-        f"[liquidacion_detalle] sucio={n_sucio} | limpio={len(df_final)} | descartes={len(df_desc)}"
+    assert n_sucio == len(df_final) + len(df_desc), (
+        f"No cierra liquidacion_detalle: {n_sucio} != {len(df_final)} + {len(df_desc)}"
     )
+    _anotar_descartes(resumen, "liquidacion_detalle", df_desc)
+    resumen["liquidacion_detalle: filas cargadas"] = len(df_final)
 
     if not dry_run:
         copy_df(df_final, "liquidacion_detalle", schema="limpio")
@@ -213,11 +354,14 @@ def limpiar_liquidacion_detalle(dry_run=False, usar_padres_sucio=False, liq_ids_
     return df_final, df_desc
 
 
-# --------------------------------------------------------------------------- 3. gasto
+# ---------------------------------------------------------------------------
+# 3. gasto
+# ---------------------------------------------------------------------------
 
-def limpiar_gasto(dry_run=False, liq_ids_override=None):
+def limpiar_gasto(resumen, dry_run=False, liq_ids_override=None):
     df = leer("select * from sucio.gasto order by id")
     n_sucio = len(df)
+    resumen["gasto: filas en sucio"] = n_sucio
 
     liq_ok = (
         set(liq_ids_override)
@@ -239,8 +383,11 @@ def limpiar_gasto(dry_run=False, liq_ids_override=None):
     df_final = df[COLS_GASTO].copy()
     df_desc = pd.concat(lista_desc, ignore_index=True) if lista_desc else pd.DataFrame()
 
-    assert n_sucio == len(df_final) + len(df_desc)
-    print(f"[gasto] sucio={n_sucio} | limpio={len(df_final)} | descartes={len(df_desc)}")
+    assert n_sucio == len(df_final) + len(df_desc), (
+        f"No cierra gasto: {n_sucio} != {len(df_final)} + {len(df_desc)}"
+    )
+    _anotar_descartes(resumen, "gasto", df_desc)
+    resumen["gasto: filas cargadas"] = len(df_final)
 
     if not dry_run:
         copy_df(df_final, "gasto", schema="limpio")
@@ -249,12 +396,15 @@ def limpiar_gasto(dry_run=False, liq_ids_override=None):
     return df_final, df_desc
 
 
-# --------------------------------------------------------------------------- 4. comprobante
+# ---------------------------------------------------------------------------
+# 4. comprobante
+# ---------------------------------------------------------------------------
 
-def limpiar_comprobante(dry_run=False, usar_padres_sucio=False):
+def limpiar_comprobante(resumen, dry_run=False, usar_padres_sucio=False):
     schema_padres = "sucio" if usar_padres_sucio else "limpio"
     df = leer("select * from sucio.comprobante order by id")
     n_sucio = len(df)
+    resumen["comprobante: filas en sucio"] = n_sucio
 
     clientes_ok = set(leer(f"select id from {schema_padres}.cliente")["id"])
     if usar_padres_sucio:
@@ -263,6 +413,9 @@ def limpiar_comprobante(dry_run=False, usar_padres_sucio=False):
         )
         pedidos_raw["ped_fecha"] = parse_fecha(pedidos_raw["fecha_hora"], FORMATOS_FECHA_EXT)
         pedidos_raw["fecha_entrega"] = parse_fecha(pedidos_raw["fecha_entrega"], FORMATOS_FECHA_EXT)
+        # Evita usar fechas corruptas de sucio.pedido durante simulacros --padres-sucio
+        pedidos_raw.loc[fuera_de_rango(pedidos_raw["ped_fecha"]), "ped_fecha"] = pd.NaT
+        pedidos_raw.loc[fuera_de_rango(pedidos_raw["fecha_entrega"]), "fecha_entrega"] = pd.NaT
         pedidos_raw["importe_neto"] = parse_monto(pedidos_raw["importe_neto"])
         pedidos_ok = pedidos_raw.set_index("id")[["ped_fecha", "fecha_entrega", "importe_neto"]]
         mapa_cli, mapa_ped = {}, {}
@@ -278,12 +431,19 @@ def limpiar_comprobante(dry_run=False, usar_padres_sucio=False):
     dev_por_comp = leer(
         "select comprobante_id, sum(importe) as sum_dev from sucio.devolucion group by 1"
     ).set_index("comprobante_id")["sum_dev"]
-    rech_por_ped = leer(
+    rech_df = leer(
         "select pedido_id, sum(importe_rechazado) as sum_rech from sucio.rechazo group by 1"
-    ).set_index("pedido_id")["sum_rech"]
+    )
+    if mapa_ped:
+        rech_df["pedido_id"] = rech_df["pedido_id"].replace(mapa_ped)
+    rech_por_ped = rech_df.groupby("pedido_id")["sum_rech"].sum()
 
     # 1. Normalización de categóricas
+    tipo_raw = df["tipo"].astype("string")
     df["tipo"] = norm_texto(df["tipo"]).map(MAPA_TIPO_COMPROBANTE)
+    resumen["comprobante: tipo normalizado (FCVTA/DVVTA)"] = int(
+        (df["tipo"].notna() & (df["tipo"] != tipo_raw)).sum()
+    )
     df["letra"] = norm_texto(df["letra"])
     df["condicion_venta"] = norm_texto(df["condicion_venta"]).str.lower()
 
@@ -303,26 +463,32 @@ def limpiar_comprobante(dry_run=False, usar_padres_sucio=False):
 
     # 3. Remapeo de FKs de padres deduplicados
     if mapa_cli:
+        resumen["comprobante: cliente_id remapeados"] = int(df["cliente_id"].isin(mapa_cli).sum())
         df["cliente_id"] = df["cliente_id"].replace(mapa_cli)
     if mapa_ped:
+        resumen["comprobante: pedido_id remapeados"] = int(df["pedido_id"].isin(mapa_ped).sum())
         df["pedido_id"] = df["pedido_id"].replace(mapa_ped)
 
-    # 4. Reconstrucción de fechas fuera de rango / inválidas desde pedido
+    # 4. Reparación de fechas fuera de rango / inválidas desde pedido
     ped_valido = df["pedido_id"].isin(pedidos_ok.index)
     fecha_ref_ped = df["pedido_id"].map(
         pedidos_ok["fecha_entrega"].fillna(pedidos_ok["ped_fecha"])
     )
 
     fecha_mala = df["fecha"].isna() | fuera_de_rango(df["fecha"])
+    reparadas_fecha = 0
     for idx in df.index[fecha_mala & ped_valido]:
-        df.at[idx, "fecha"] = _reparar_fecha_anio_corrupto(
-            fecha_orig.at[idx], fecha_ref_ped.at[idx]
-        )
+        nueva = _reparar_fecha_anio_corrupto(fecha_orig.at[idx], fecha_ref_ped.at[idx])
+        if pd.notna(nueva):
+            df.at[idx, "fecha"] = nueva
+            reparadas_fecha += 1
+    resumen["comprobante: fecha reparada desde pedido"] = reparadas_fecha
 
     # fecha_vencimiento fuera de rango (nullable): en contado = fecha; en cta cte = NaT
     vto_malo = fuera_de_rango(df["fecha_vencimiento"]) | (
         vto_orig.notna() & df["fecha_vencimiento"].isna()
     )
+    resumen["comprobante: fecha_vencimiento reparada/nulificada"] = int(vto_malo.sum())
     if vto_malo.any():
         es_contado = df["condicion_venta"] == "contado"
         df.loc[vto_malo & es_contado, "fecha_vencimiento"] = df.loc[
@@ -330,20 +496,25 @@ def limpiar_comprobante(dry_run=False, usar_padres_sucio=False):
         ]
         df.loc[vto_malo & ~es_contado, "fecha_vencimiento"] = pd.NaT
 
-    # 5. Reconstrucción de importe_total basura (769 filas)
+    # 5. Reconstrucción de importe_total basura
     imp_falta = df["importe_total"].isna()
-    # 5a. FC -> desde pedido.importe_neto (99,53 % coincidencia verificada)
     rec_fc = imp_falta & (df["tipo"] == "FC") & ped_valido
     if rec_fc.any():
         df.loc[rec_fc, "importe_total"] = df.loc[rec_fc, "pedido_id"].map(
             pedidos_ok["importe_neto"]
         )
-    # 5b. NC -> desde sum(devolucion.importe), fallback sum(rechazo.importe_rechazado)
+    resumen["comprobante: importe_total FC reconstruido desde pedido"] = int(
+        df.loc[rec_fc, "importe_total"].notna().sum()
+    )
+
     rec_nc = df["importe_total"].isna() & (df["tipo"] == "NC")
     if rec_nc.any():
         desde_dev = df.loc[rec_nc, "id"].map(dev_por_comp)
         desde_rech = df.loc[rec_nc, "pedido_id"].map(rech_por_ped)
         df.loc[rec_nc, "importe_total"] = desde_dev.fillna(desde_rech)
+    resumen["comprobante: importe_total NC reconstruido desde dev/rechazo"] = int(
+        df.loc[rec_nc, "importe_total"].notna().sum()
+    )
 
     # 6. Descartes auditados
     lista_desc = []
@@ -355,9 +526,15 @@ def limpiar_comprobante(dry_run=False, usar_padres_sucio=False):
             df = df.loc[~mask].copy()
 
     _desc(~df["cliente_id"].isin(clientes_ok), "cliente_id huerfano")
-    _desc(df["pedido_id"].notna() & ~df["pedido_id"].isin(pedidos_ok.index), "pedido_id huerfano o de prueba")
+    _desc(
+        df["pedido_id"].notna() & ~df["pedido_id"].isin(pedidos_ok.index),
+        "pedido_id huerfano o de prueba",
+    )
     _desc(df["tipo"].isna(), "tipo de comprobante invalido")
-    _desc(~df["condicion_venta"].isin(["contado", "cuenta_corriente"]), "condicion_venta invalida")
+    _desc(
+        ~df["condicion_venta"].isin(["contado", "cuenta_corriente"]),
+        "condicion_venta invalida",
+    )
     _desc(df["fecha"].isna() | fuera_de_rango(df["fecha"]), "fecha irrecuperable")
     _desc(df["importe_total"].isna() | (df["importe_total"] < 0), "importe_total irrecuperable")
 
@@ -384,10 +561,9 @@ def limpiar_comprobante(dry_run=False, usar_padres_sucio=False):
     assert n_sucio == len(df_final) + len(df_desc) + len(mapa_comp), (
         f"No cierra comprobante: {n_sucio} != {len(df_final)} + {len(df_desc)} + {len(mapa_comp)}"
     )
-    print(
-        f"[comprobante] sucio={n_sucio} | limpio={len(df_final)} | "
-        f"descartes={len(df_desc)} | duplicados={len(mapa_comp)}"
-    )
+    _anotar_descartes(resumen, "comprobante", df_desc)
+    resumen["comprobante: duplicados mapeados"] = len(mapa_comp)
+    resumen["comprobante: filas cargadas"] = len(df_final)
 
     if not dry_run:
         copy_df(df_final, "comprobante", schema="limpio")
@@ -396,9 +572,12 @@ def limpiar_comprobante(dry_run=False, usar_padres_sucio=False):
     return df_final, df_desc, mapa_comp
 
 
-# --------------------------------------------------------------------------- 5. cobranza
+# ---------------------------------------------------------------------------
+# 5. cobranza
+# ---------------------------------------------------------------------------
 
 def limpiar_cobranza(
+    resumen,
     dry_run=False,
     usar_padres_sucio=False,
     liq_df_override=None,
@@ -408,6 +587,7 @@ def limpiar_cobranza(
     schema_padres = "sucio" if usar_padres_sucio else "limpio"
     df = leer("select * from sucio.cobranza order by id")
     n_sucio = len(df)
+    resumen["cobranza: filas en sucio"] = n_sucio
 
     clientes_ok = set(leer(f"select id from {schema_padres}.cliente")["id"])
     medios_ok = set(leer(f"select id from {schema_padres}.medio_pago")["id"])
@@ -448,33 +628,43 @@ def limpiar_cobranza(
         & (df["importe"] > 0)
     )
 
-    # 2. Reconstruir los 572 importes basura desde imputacion_cobranza.importe_imputado
+    # 2. Reconstruir los importes basura desde imputacion_cobranza.importe_imputado
     imp_falta = df["importe"].isna()
     if imp_falta.any():
         df.loc[imp_falta, "importe"] = df.loc[imp_falta, "id"].map(imp_ref["importe_imputado"])
+    resumen["cobranza: importe reconstruido desde imputacion"] = int(
+        df.loc[imp_falta, "importe"].notna().sum()
+    )
 
-    # 3. Remapear cliente_id y obtener comprobante_id remapeado (para fecha y deduplicación)
+    # 3. Remapear cliente_id y comprobante_id asociado
     if mapa_cli:
+        resumen["cobranza: cliente_id remapeados"] = int(df["cliente_id"].isin(mapa_cli).sum())
         df["cliente_id"] = df["cliente_id"].replace(mapa_cli)
 
     df["_comp_id"] = df["id"].map(imp_ref["comprobante_id"])
     if mapa_comp:
         df["_comp_id"] = df["_comp_id"].replace(mapa_comp)
 
-    # 4. Reparar las 88 fechas con año corrupto usando liquidacion.fecha (fallback comprobante.fecha)
+    # 4. Reparar fechas con año corrupto usando liquidacion.fecha (fallback comprobante.fecha)
     fecha_mala = df["fecha"].isna() | fuera_de_rango(df["fecha"])
+    reparadas_fecha = 0
     if fecha_mala.any():
         ref_liq = df["liquidacion_id"].map(liq_fechas)
         ref_comp = df["_comp_id"].map(comp_fechas)
         for idx in df.index[fecha_mala]:
+            nueva = pd.NaT
             if pd.notna(ref_liq.at[idx]):
-                df.at[idx, "fecha"] = _reparar_fecha_anio_corrupto(
+                nueva = _reparar_fecha_anio_corrupto(
                     fecha_orig.at[idx], ref_liq.at[idx], permitir_salto_anio=False
                 )
             elif pd.notna(ref_comp.at[idx]):
-                df.at[idx, "fecha"] = _reparar_fecha_anio_corrupto(
+                nueva = _reparar_fecha_anio_corrupto(
                     fecha_orig.at[idx], ref_comp.at[idx], permitir_salto_anio=True
                 )
+            if pd.notna(nueva):
+                df.at[idx, "fecha"] = nueva
+                reparadas_fecha += 1
+    resumen["cobranza: fecha reparada desde liquidacion/comprobante"] = reparadas_fecha
 
     # 5. Descartes auditados
     lista_desc = []
@@ -486,14 +676,16 @@ def limpiar_cobranza(
             df = df.loc[~mask].copy()
 
     _desc(~df["cliente_id"].isin(clientes_ok), "cliente_id huerfano")
-    _desc(df["liquidacion_id"].notna() & ~df["liquidacion_id"].isin(liq_fechas.index), "liquidacion_id huerfano")
+    _desc(
+        df["liquidacion_id"].notna() & ~df["liquidacion_id"].isin(liq_fechas.index),
+        "liquidacion_id huerfano",
+    )
     _desc(~df["medio_pago_id"].isin(medios_ok), "medio_pago_id huerfano")
     _desc(df["usuario_id"].notna() & ~df["usuario_id"].isin(usuarios_ok), "usuario_id huerfano")
     _desc(df["fecha"].isna() | fuera_de_rango(df["fecha"]), "fecha irrecuperable")
     _desc(df["importe"].isna() | (df["importe"] <= 0), "importe nulo o <= 0 irrecuperable")
 
-    # 6. Deduplicación de duplicados reales (conservando cuotas legítimas en fechas distintas)
-    #    Agrupa por (cliente, liquidacion, fecha, importe, medio_pago, comprobante_id)
+    # 6. Deduplicación de copias reales (conservando cuotas legítimas en fechas distintas)
     df["_liq_key"] = df["liquidacion_id"].fillna(-1).astype("int64")
     df["_comp_key"] = df["_comp_id"].fillna(-1).astype("int64")
     clave = ["cliente_id", "_liq_key", "fecha", "importe", "medio_pago_id", "_comp_key"]
@@ -518,10 +710,9 @@ def limpiar_cobranza(
     assert n_sucio == len(df_final) + len(df_desc) + len(mapa_cob), (
         f"No cierra cobranza: {n_sucio} != {len(df_final)} + {len(df_desc)} + {len(mapa_cob)}"
     )
-    print(
-        f"[cobranza] sucio={n_sucio} | limpio={len(df_final)} | "
-        f"descartes={len(df_desc)} | duplicados={len(mapa_cob)}"
-    )
+    _anotar_descartes(resumen, "cobranza", df_desc)
+    resumen["cobranza: duplicados mapeados"] = len(mapa_cob)
+    resumen["cobranza: filas cargadas"] = len(df_final)
 
     if not dry_run:
         copy_df(df_final, "cobranza", schema="limpio")
@@ -530,9 +721,12 @@ def limpiar_cobranza(
     return df_final, df_desc, mapa_cob
 
 
-# --------------------------------------------------------------------------- 6. imputacion_cobranza
+# ---------------------------------------------------------------------------
+# 6. imputacion_cobranza
+# ---------------------------------------------------------------------------
 
 def limpiar_imputacion_cobranza(
+    resumen,
     dry_run=False,
     cob_ids_override=None,
     comp_ids_override=None,
@@ -541,6 +735,7 @@ def limpiar_imputacion_cobranza(
 ):
     df = leer("select * from sucio.imputacion_cobranza order by cobranza_id, comprobante_id")
     n_sucio = len(df)
+    resumen["imputacion_cobranza: filas en sucio"] = n_sucio
 
     cob_ok = (
         set(cob_ids_override)
@@ -563,16 +758,19 @@ def limpiar_imputacion_cobranza(
     else:
         mapa_comp = _cargar_mapa("comprobante")
 
-    # Identificador legible para auditoria.descartes (PK compuesta)
     df["_reg_id"] = df["cobranza_id"].astype("string") + ":" + df["comprobante_id"].astype("string")
 
-    # 1. Remapear FKs de cobranza y comprobante deduplicados
     if mapa_cob:
+        resumen["imputacion_cobranza: cobranza_id remapeados"] = int(
+            df["cobranza_id"].isin(mapa_cob).sum()
+        )
         df["cobranza_id"] = df["cobranza_id"].replace(mapa_cob)
     if mapa_comp:
+        resumen["imputacion_cobranza: comprobante_id remapeados"] = int(
+            df["comprobante_id"].isin(mapa_comp).sum()
+        )
         df["comprobante_id"] = df["comprobante_id"].replace(mapa_comp)
 
-    # 2. Descartes por huérfanos o importe <= 0
     lista_desc = []
 
     def _desc(mask, motivo):
@@ -587,10 +785,8 @@ def limpiar_imputacion_cobranza(
     _desc(~df["cobranza_id"].isin(cob_ok), "cobranza_id huerfano")
     _desc(df["importe_imputado"].isna() | (df["importe_imputado"] <= 0), "importe_imputado <= 0")
 
-    # 3. Colisiones de PK (cobranza_id, comprobante_id) tras remapear duplicados
     es_colision = df.duplicated(subset=["cobranza_id", "comprobante_id"], keep="first")
-    n_colisiones = int(es_colision.sum())
-    if n_colisiones:
+    if es_colision.any():
         lista_desc.append(
             descartes(
                 df.loc[es_colision],
@@ -607,10 +803,8 @@ def limpiar_imputacion_cobranza(
     assert n_sucio == len(df_final) + len(df_desc), (
         f"No cierra imputacion_cobranza: {n_sucio} != {len(df_final)} + {len(df_desc)}"
     )
-    print(
-        f"[imputacion_cobranza] sucio={n_sucio} | limpio={len(df_final)} | "
-        f"descartes={len(df_desc)} (incl. {n_colisiones} colisiones de duplicados)"
-    )
+    _anotar_descartes(resumen, "imputacion_cobranza", df_desc)
+    resumen["imputacion_cobranza: filas cargadas"] = len(df_final)
 
     if not dry_run:
         copy_df(df_final, "imputacion_cobranza", schema="limpio")
@@ -619,22 +813,39 @@ def limpiar_imputacion_cobranza(
     return df_final, df_desc
 
 
-# --------------------------------------------------------------------------- orquestador del bloque
+# ---------------------------------------------------------------------------
+# Bloque completo
+# ---------------------------------------------------------------------------
 
-def limpiar_financiero(dry_run=False, usar_padres_sucio=False):
-    df_liq, _ = limpiar_liquidacion(dry_run=dry_run, usar_padres_sucio=usar_padres_sucio)
+def limpiar(dry_run=False, usar_padres_sucio=False, forzar=False):
+    """Limpia y carga las 6 tablas del bloque financiero. Devuelve el resumen de filas."""
+    if not usar_padres_sucio:
+        _exigir_padres_cargados()
+
+    if not dry_run:
+        vaciar(forzar=forzar)
+
+    resumen = {}
+
+    df_liq, _ = limpiar_liquidacion(
+        resumen, dry_run=dry_run, usar_padres_sucio=usar_padres_sucio
+    )
     liq_ids = df_liq["id"] if dry_run else None
 
     limpiar_liquidacion_detalle(
-        dry_run=dry_run, usar_padres_sucio=usar_padres_sucio, liq_ids_override=liq_ids
+        resumen,
+        dry_run=dry_run,
+        usar_padres_sucio=usar_padres_sucio,
+        liq_ids_override=liq_ids,
     )
-    limpiar_gasto(dry_run=dry_run, liq_ids_override=liq_ids)
+    limpiar_gasto(resumen, dry_run=dry_run, liq_ids_override=liq_ids)
 
     df_comp, _, mapa_comp = limpiar_comprobante(
-        dry_run=dry_run, usar_padres_sucio=usar_padres_sucio
+        resumen, dry_run=dry_run, usar_padres_sucio=usar_padres_sucio
     )
 
     df_cob, _, mapa_cob = limpiar_cobranza(
+        resumen,
         dry_run=dry_run,
         usar_padres_sucio=usar_padres_sucio,
         liq_df_override=df_liq if dry_run else None,
@@ -643,12 +854,32 @@ def limpiar_financiero(dry_run=False, usar_padres_sucio=False):
     )
 
     limpiar_imputacion_cobranza(
+        resumen,
         dry_run=dry_run,
         cob_ids_override=df_cob["id"] if dry_run else None,
         comp_ids_override=df_comp["id"] if dry_run else None,
         mapa_cob_override=mapa_cob if dry_run else None,
         mapa_comp_override=mapa_comp if dry_run else None,
     )
+
+    if not dry_run:
+        for tabla in TABLAS_CON_ID:
+            _ajustar_identidad(tabla)
+
+    return resumen
+
+
+# Alias de compatibilidad
+limpiar_financiero = limpiar
+
+
+def _imprimir(resumen, dry_run=False):
+    ancho = max(len(k) for k in resumen)
+    modo = " (DRY-RUN: no se escribió nada en RDS)" if dry_run else ""
+    print(f"\nResumen Financiero{modo} — números para docs/decisiones_limpieza.md:")
+    for clave, valor in resumen.items():
+        numero = f"{valor:,}".replace(",", ".")
+        print(f"  {clave:<{ancho}}  {numero:>10}")
 
 
 if __name__ == "__main__":
@@ -659,6 +890,18 @@ if __name__ == "__main__":
         action="store_true",
         help="Solo para pruebas: lee padres externos desde `sucio` en vez de `limpio`",
     )
+    parser.add_argument(
+        "--forzar",
+        action="store_true",
+        help="Vaciar aunque haya tablas de otros bloques (ej. devolucion) con datos",
+    )
     args = parser.parse_args()
-    limpiar_financiero(dry_run=args.dry_run, usar_padres_sucio=args.padres_sucio)
-
+    try:
+        res = limpiar(
+            dry_run=args.dry_run,
+            usar_padres_sucio=args.padres_sucio,
+            forzar=args.forzar,
+        )
+        _imprimir(res, dry_run=args.dry_run)
+    except RuntimeError as error:
+        sys.exit(f"\n{error}")
