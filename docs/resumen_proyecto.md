@@ -27,6 +27,7 @@
 - **remito_ingreso:** limpieza implementada y validada. Se conservaron los 5.137 registros. Todas las referencias son válidas y no se detectaron inconsistencias entre proveedores, compras y fechas.
 - **remito_detalle:** limpieza implementada y validada. Se conservaron los 121.973 registros. Sin referencias inexistentes ni cantidades inválidas; no fueron necesarios remapeos de productos.
 - **pago_proveedor:** limpieza implementada y validada. Se conservaron los 5.801 registros. Todas las referencias son válidas, los importes son positivos y no se detectaron inconsistencias entre pagos y compras.
+- **proveedor:** limpieza implementada y validada. Se conservaron los 26 registros. Sin duplicados ni inconsistencias en códigos, razones sociales, CUIT o plazos de pago.
 
 ## 3. Construcción del Modelo Estrella (`limpio` → `dw`)
 - *(Completar al cerrar Fase 9)*
