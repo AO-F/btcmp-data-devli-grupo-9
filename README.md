@@ -1,4 +1,5 @@
-## Bootcamp 5.0 Devlights · Data & Cloud · Grupo 9
+# Bootcamp 5.0 Devlights · Data & Cloud · Grupo 9
+
 # Distribudata — Inteligencia Comercial para Distribuidoras del NEA
 
 Pipeline end-to-end de ingeniería y análisis de datos en **AWS (S3 + RDS PostgreSQL + EC2)** y **Metabase**, partiendo de una base transaccional sucia inspirada en **Chess ERP** (~6 millones de registros en 47 tablas) hasta un **Data Warehouse en Modelo Estrella** deflactado por inflación (IPC INDEC) y un dashboard gerencial publicado en internet.
@@ -66,7 +67,19 @@ btcmp-data-devli-grupo-9/
 │   ├── db.py               # Conexión centralizada a RDS y carga rápida por COPY
 │   ├── utils.py            # Parsers de fechas, montos y normalización de texto
 │   ├── perfilado.py        # Diagnóstico de datos sucios -> reportes/perfilado.md
-│   ├── limpieza/           # Módulos por dominio: maestros, pedidos, financiero, operaciones
+│   ├── limpieza/           # Módulos de limpieza de las 12 tablas asignadas
+│   │   ├── familia_producto.py
+│   │   ├── marca.py
+│   │   ├── producto.py
+│   │   ├── bonificacion.py
+│   │   ├── deposito.py
+│   │   ├── compra.py
+│   │   ├── compra_detalle.py
+│   │   ├── remito_ingreso.py
+│   │   ├── remito_detalle.py
+│   │   ├── pago_proveedor.py
+│   │   ├── proveedor.py
+│   │   └── precio_producto.py
 │   ├── run_limpieza.py     # Orquestador completo de limpieza (sucio -> limpio)
 │   ├── controles.py        # Conciliación y control de calidad -> reportes/controles.md
 │   └── build_dw.py         # Construcción del Modelo Estrella (limpio -> dw)
