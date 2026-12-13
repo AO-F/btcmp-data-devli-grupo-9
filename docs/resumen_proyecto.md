@@ -23,6 +23,7 @@
 - **bonificacion:** limpieza implementada y validada. Se conservaron los 1.439 registros, incluidos los valores nulos opcionales. Sin vigencias invertidas ni remapeos de productos necesarios.
 - **deposito:** limpieza implementada y validada. Se conservaron los dos depósitos originales y sus referencias a sucursales, ambas válidas.
 - **compra:** limpieza implementada y validada. Se conservaron los 5.173 registros. Todos los proveedores existen, todas las compras tienen detalles y los importes de cabecera coinciden con la suma de sus detalles.
+- **compra_detalle:** limpieza implementada y validada. Se conservaron los 125.047 registros, sin descartes ni correcciones. Se incorporó el remapeo de productos mediante el mapa de equivalencias.
 
 ## 3. Construcción del Modelo Estrella (`limpio` → `dw`)
 - *(Completar al cerrar Fase 9)*
