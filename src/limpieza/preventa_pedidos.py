@@ -1,0 +1,506 @@
+"""Limpieza de Preventa y pedidos: sucio -> limpio.
+
+Tablas: registro_gps, visita, pedido, pedido_detalle, autorizacion_crediticia y
+autorizacion_bonificacion. Cada regla aplica una decisión de docs/decisiones_limpieza.md.
+
+Requisitos antes de correrlo (ver la sección "Dependencias entre grupos" de ese documento):
+  - En limpio ya tienen que estar vendedor, cliente, usuario, motivo_no_compra, producto,
+    bonificacion y carga.
+  - En limpio.producto tiene que existir el producto comodín con descripción "DESCONOCIDO".
+  - Si hay clientes o productos fusionados, sus mapas tienen que estar en
+    auditoria.mapa_duplicados con entidad 'cliente' y 'producto'.
+
+Uso, desde la raíz del repo:
+
+    python src/limpieza/preventa_pedidos.py
+
+Se puede correr de nuevo: primero borra lo que esta sección cargó en limpio y en auditoria.
+Al final imprime cuántas filas tocó cada regla, para completar "Filas afectadas".
+"""
+
+import sys
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from db import conectar, copy_df, leer, leer_por_bloques  # noqa: E402
+from utils import descartes, parse_fecha, parse_monto  # noqa: E402
+
+TABLAS = ["autorizacion_bonificacion", "autorizacion_crediticia", "pedido_detalle",
+          "pedido", "visita", "registro_gps"]   # en orden de borrado (hijas primero)
+
+conteo = Counter()   # (tabla, regla) -> filas
+
+
+def anotar(tabla, regla, n):
+    n = int(n)
+    if n:
+        conteo[(tabla, regla)] += n
+
+
+# --------------------------------------------------------------------------- utilidades
+
+def ids(tabla, schema="limpio"):
+    return set(leer(f"select id from {schema}.{tabla}")["id"])
+
+
+def mapa(entidad):
+    m = leer("select id_viejo, id_bueno from auditoria.mapa_duplicados where entidad = %(e)s",
+             {"e": entidad})
+    return dict(zip(m.id_viejo, m.id_bueno))
+
+
+def aplicar_mapa(serie, m):
+    """Reemplaza los ids viejos por los buenos según un mapa de duplicados."""
+    if not m:
+        return serie
+    return serie.map(lambda x: m.get(x, x) if pd.notna(x) else x).astype(serie.dtype)
+
+
+def exigir_cargadas(*tablas):
+    vacias = [t for t in tablas if leer(f"select exists (select 1 from limpio.{t}) as hay").hay[0] is False]
+    if vacias:
+        raise SystemExit(f"Faltan cargar en limpio: {', '.join(vacias)}. Son de otros grupos y van antes.")
+
+
+def descartar(df, tabla, motivo, id_col="id"):
+    if len(df):
+        copy_df(descartes(df, tabla, motivo, id_col=id_col), "descartes", schema="auditoria")
+        anotar(tabla, f"descartado: {motivo}", len(df))
+
+
+def vaciar():
+    """Vacía lo que esta sección cargó antes, para poder correr de nuevo desde cero.
+
+    Usa TRUNCATE y no DELETE: borrar fila por fila obliga a Postgres a revisar, por cada fila,
+    las tablas que la referencian, y con cientos de miles de visitas tarda horas.
+    TRUNCATE exige vaciar también las tablas de otros grupos que apuntan a estas
+    (comprobante, rechazo, devolucion...). Solo se hace si esas tablas están vacías.
+    """
+    otras = leer("""select distinct cl.relname as tabla
+                    from pg_constraint co
+                    join pg_class cl on cl.oid = co.conrelid
+                    join pg_class ref on ref.oid = co.confrelid
+                    join pg_namespace n on n.oid = cl.relnamespace
+                    where co.contype = 'f' and n.nspname = 'limpio'
+                      and ref.relname = any(%(t)s) and not cl.relname = any(%(t)s)""", {"t": TABLAS}).tabla
+    con_filas = [t for t in otras if leer(f"select exists (select 1 from limpio.{t}) as hay").hay[0]]
+    if con_filas:
+        raise SystemExit(f"No se puede rehacer Preventa y pedidos sola: {', '.join(con_filas)} ya tienen datos "
+                         "y apuntan a estas tablas. Correr la limpieza completa desde cero.")
+    with conectar() as con:
+        con.execute(f"truncate {', '.join('limpio.' + t for t in TABLAS)} cascade")
+        con.execute("delete from auditoria.descartes where tabla = any(%s)", (TABLAS,))
+        con.execute("delete from auditoria.mapa_duplicados where entidad = 'pedido'")
+
+
+def valido_o_nulo(serie, validos, tabla, regla):
+    """Para claves foráneas opcionales: si el id no existe en limpio, queda vacío."""
+    malo = serie.notna() & ~serie.isin(validos)
+    anotar(tabla, regla, malo.sum())
+    return serie.where(~malo)
+
+
+# --------------------------------------------------------------------------- clientes
+
+def clientes_de_pedidos(clientes_validos, m_cli):
+    """Cliente correcto de cada pedido de sucio: el propio; si no existe, el de su visita;
+    si tampoco, el de su comprobante. Devuelve (Series pedido_id -> cliente_id, fuente)."""
+    p = leer("select id, cliente_id, visita_id from sucio.pedido")
+    v = leer("select id, cliente_id from sucio.visita").set_index("id").cliente_id
+    c = leer("select distinct on (pedido_id) pedido_id, cliente_id "
+             "from sucio.comprobante where pedido_id is not null order by pedido_id, id")
+    c = c.set_index("pedido_id").cliente_id
+
+    propio = aplicar_mapa(p.cliente_id, m_cli)
+    de_visita = aplicar_mapa(p.visita_id.map(v), m_cli)
+    de_comprobante = aplicar_mapa(p.id.map(c), m_cli)
+
+    ok = lambda s: s.notna() & s.isin(clientes_validos)  # noqa: E731
+    cliente = propio.where(ok(propio))
+    fuente = pd.Series(np.where(ok(propio), "propio", None), index=p.index, dtype=object)
+    usar = cliente.isna() & ok(de_visita)
+    cliente, fuente = cliente.mask(usar, de_visita), fuente.mask(usar, "visita")
+    usar = cliente.isna() & ok(de_comprobante)
+    cliente, fuente = cliente.mask(usar, de_comprobante), fuente.mask(usar, "comprobante")
+    return (pd.Series(cliente.values, index=p.id), pd.Series(fuente.values, index=p.id))
+
+
+# --------------------------------------------------------------------------- tablas
+
+def limpiar_registro_gps():
+    """Nivel 2 (coordenadas en cero): en la etapa 1 se carga como está."""
+    vendedores = ids("vendedor")
+    for b in leer_por_bloques("registro_gps", tamano=200_000):
+        malo = ~b.vendedor_id.isin(vendedores)
+        descartar(b[malo], "registro_gps", "vendedor inexistente")
+        copy_df(b[~malo], "registro_gps")
+        anotar("registro_gps", "cargadas", (~malo).sum())
+
+
+def limpiar_visita(clientes_validos, m_cli, cliente_pedido):
+    v = leer("select * from sucio.visita")
+    t = "visita"
+
+    # Duración negativa: es el signo invertido (misma distribución que las normales).
+    neg = v.duracion_seg < 0
+    v["duracion_seg"] = v.duracion_seg.abs()
+    anotar(t, "duracion_seg negativa -> valor absoluto", neg.sum())
+
+    # Cliente: mapa de duplicados; si no existe, el del pedido que salió de la visita.
+    v["cliente_id"] = aplicar_mapa(v.cliente_id, m_cli)
+    huerf = ~v.cliente_id.isin(clientes_validos)
+    p = leer("select id, visita_id from sucio.pedido where visita_id is not null order by id")
+    p = p.drop_duplicates("visita_id")
+    desde_pedido = v.id.map(pd.Series(p.id.map(cliente_pedido).values, index=p.visita_id))
+    recupera = huerf & desde_pedido.notna()
+    v.loc[recupera, "cliente_id"] = desde_pedido[recupera]
+    anotar(t, "cliente_id huérfano -> cliente del pedido", recupera.sum())
+    sigue = huerf & ~recupera
+    descartar(v[sigue], t, "cliente inexistente, sin forma de recuperarlo")
+    v = v[~sigue]
+
+    malo = ~v.vendedor_id.isin(ids("vendedor"))
+    descartar(v[malo], t, "vendedor inexistente")
+    v = v[~malo]
+    v["motivo_no_compra_id"] = valido_o_nulo(v.motivo_no_compra_id, ids("motivo_no_compra"),
+                                             t, "motivo_no_compra inexistente -> vacío")
+    v["cliente_id"] = v.cliente_id.astype("int64")
+    copy_df(v, t)
+    anotar(t, "cargadas", len(v))
+
+
+def _cambiar_anio(fechas, anios):
+    return pd.Series([f.replace(year=int(a)) if pd.notna(f) and pd.notna(a) else f
+                      for f, a in zip(fechas, anios)], index=fechas.index)
+
+
+def limpiar_pedido(clientes_validos, cliente_pedido, fuente_cliente):
+    p = leer("select * from sucio.pedido order by id")
+    t = "pedido"
+
+    # 1. Pedidos de prueba (número con T) y copias de pedidos cargados dos veces.
+    prueba = p.numero.str.startswith("T", na=False)
+    descartar(p[prueba], t, "pedido de prueba")
+    p = p[~prueba]
+    copia = p.numero.duplicated(keep="first")
+    original = p.groupby("numero").id.transform("min")
+    if copia.any():
+        copy_df(pd.DataFrame({"entidad": "pedido", "id_viejo": p.id[copia], "id_bueno": original[copia]}),
+                "mapa_duplicados", schema="auditoria")
+    descartar(p[copia], t, "pedido duplicado (copia); ver auditoria.mapa_duplicados")
+    p = p[~copia].copy()
+
+    # 2. Cliente: propio, de la visita o del comprobante.
+    p["cliente_id"] = p.id.map(cliente_pedido)
+    fuente = p.id.map(fuente_cliente)
+    anotar(t, "cliente_id huérfano -> cliente de la visita", (fuente == "visita").sum())
+    anotar(t, "cliente_id huérfano -> cliente del comprobante", (fuente == "comprobante").sum())
+    sin_cliente = p.cliente_id.isna()
+    descartar(p[sin_cliente], t, "cliente inexistente, sin forma de recuperarlo")
+    p = p[~sin_cliente].copy()
+
+    # 3. Vendedor y origen se deducen de la visita ANTES de tocar visita_id.
+    vs = leer("select id, vendedor_id from sucio.visita").set_index("id").vendedor_id
+    vendedores = ids("vendedor")
+    cartera = leer("select id, vendedor_id from limpio.cliente").set_index("id").vendedor_id
+    vacio = p.vendedor_id.isna()
+    de_visita = p.visita_id.map(vs).where(lambda s: s.isin(vendedores))
+    de_cartera = p.cliente_id.map(cartera).where(lambda s: s.isin(vendedores))
+    usa_visita = vacio & de_visita.notna()
+    usa_cartera = vacio & ~usa_visita & de_cartera.notna()
+    p.loc[usa_visita, "vendedor_id"] = de_visita[usa_visita]
+    p.loc[usa_cartera, "vendedor_id"] = de_cartera[usa_cartera]
+    anotar(t, "vendedor_id vacío -> vendedor de la visita", usa_visita.sum())
+    anotar(t, "vendedor_id vacío -> vendedor de la cartera del cliente", usa_cartera.sum())
+    malo = p.vendedor_id.isna() | ~p.vendedor_id.isin(vendedores)
+    descartar(p[malo], t, "vendedor vacío o inexistente, sin forma de recuperarlo")
+    p = p[~malo].copy()
+
+    origen = p.origen.str.strip().str.lower()
+    anotar(t, "origen en mayúsculas -> minúscula", (p.origen.notna() & (origen != p.origen)).sum())
+    a_vendo = origen.isna() & p.visita_id.notna()
+    origen = origen.mask(a_vendo, "vendo")
+    anotar(t, "origen vacío con visita -> vendo", a_vendo.sum())
+    p["origen"] = origen
+
+    # 4. Claves foráneas opcionales.
+    p["visita_id"] = valido_o_nulo(p.visita_id, ids("visita"), t, "visita descartada o inexistente -> vacío")
+    p["carga_id"] = valido_o_nulo(p.carga_id, ids("carga"), t, "carga inexistente -> vacío")
+    p["vendedor_atribuido_id"] = valido_o_nulo(p.vendedor_atribuido_id, vendedores, t,
+                                               "vendedor atribuido inexistente -> vacío")
+
+    # 5. Fechas: día/mes/año; el año mal escrito se toma de la entrega.
+    fh, fe = parse_fecha(p.fecha_hora), parse_fecha(p.fecha_entrega)
+    mal_anio = fh.notna() & ~fh.dt.year.isin([2024, 2025, 2026]) & fe.notna()
+    anio = fe.dt.year - ((fh.dt.month == 12) & (fe.dt.month == 1)).astype(int)
+    fh = fh.where(~mal_anio, _cambiar_anio(fh, anio))
+    anotar(t, "fecha_hora con año mal escrito -> año de la entrega", mal_anio.sum())
+    sin_fecha = fh.isna()
+    descartar(p[sin_fecha], t, "fecha_hora ilegible")
+    p, fh, fe = p[~sin_fecha].copy(), fh[~sin_fecha], fe[~sin_fecha]
+    p["fecha_hora"], p["fecha_entrega"] = fh, fe.dt.date
+
+    # 6. Importes: basura -> vacío; bonificación sin signo; reconstrucción.
+    b, bo, n = (parse_monto(p[c]).astype("float64")
+                for c in ["importe_bruto", "importe_bonificacion", "importe_neto"])
+    anotar(t, "importe_bonificacion negativa -> valor absoluto", (bo < 0).sum())
+    bo = bo.abs()
+    rotos = b.isna().astype(int) + bo.isna().astype(int) + n.isna().astype(int)
+    uno = rotos == 1
+    n = n.where(~(uno & n.isna()), b - bo)
+    b = b.where(~(uno & b.isna()), n + bo)
+    bo = bo.where(~(uno & bo.isna()), b - n)
+    anotar(t, "un importe roto -> calculado con neto = bruto - bonificación", uno.sum())
+
+    dos = rotos == 2
+    if dos.any():
+        lineas = leer("select pedido_id, cantidad, precio_unitario, subtotal from sucio.pedido_detalle "
+                      "where pedido_id = any(%(ids)s)", {"ids": p.id[dos].tolist()})
+        lineas["bruto"] = parse_monto(lineas.cantidad).abs() * parse_monto(lineas.precio_unitario)
+        lineas["neto"] = parse_monto(lineas.subtotal)
+        suma = lineas.groupby("pedido_id")[["bruto", "neto"]].sum()
+        n = n.where(~(dos & n.isna()), p.id.map(suma.neto))
+        b = b.where(~(dos & b.isna()), p.id.map(suma.bruto))
+        bo = bo.where(~(dos & bo.isna()), b - n)
+        anotar(t, "dos importes rotos -> reconstruidos desde los renglones", dos.sum())
+
+    # Neto que no cierra con bruto - bonificación: bruto y bonificación coinciden con los
+    # renglones, el neto no. Se recalcula.
+    no_cierra = b.notna() & bo.notna() & n.notna() & ((n - (b - bo)).abs() > 0.05)
+    n = n.where(~no_cierra, b - bo)
+    anotar(t, "importe_neto distinto de bruto - bonificación -> recalculado", no_cierra.sum())
+
+    p["importe_bruto"], p["importe_bonificacion"], p["importe_neto"] = b.round(2), bo.round(2), n.round(2)
+    sin_importe = p[["importe_bruto", "importe_bonificacion", "importe_neto"]].isna().any(axis=1)
+    descartar(p[sin_importe], t, "importes irrecuperables")
+    p = p[~sin_importe].copy()
+    p["peso_kg"] = parse_monto(p.peso_kg).round(3)
+
+    # 7. Valores escritos de varias formas.
+    estado = p.estado.str.strip().str.lower()
+    anotar(t, "estado con mayúsculas o espacios -> normalizado", (estado != p.estado).sum())
+    p["estado"] = estado
+    cond = p.condicion_venta.str.strip().str.lower().replace({"cta cte": "cuenta_corriente"})
+    anotar(t, "condicion_venta -> contado / cuenta_corriente", (cond != p.condicion_venta).sum())
+    p["condicion_venta"] = cond
+
+    for c in ["cliente_id", "vendedor_id"]:
+        p[c] = p[c].astype("int64")
+    copy_df(p, t)
+    anotar(t, "cargadas", len(p))
+
+
+UNIDADES = {"unidad": "unidad", "unid": "unidad", "u": "unidad", "un": "unidad",
+            "bulto": "bulto", "bto": "bulto", "bultos": "bulto",
+            "pallet": "pallet", "pal": "pallet"}
+
+
+def _formula(q, p, b):
+    return q * p * (1 - b / 100)
+
+
+def renglones_anulados():
+    """Ids de los renglones anulados: cada renglón con cantidad y subtotal negativos, y el
+    renglón positivo del mismo producto, mismo pedido y misma cantidad que lo anula."""
+    negativos = []
+    for b in leer_por_bloques("pedido_detalle", tamano=300_000,
+                              columnas="id, pedido_id, producto_id, cantidad, subtotal"):
+        q, s = parse_monto(b.cantidad), parse_monto(b.subtotal)
+        m = ((q < 0) & (s < 0)).fillna(False)
+        negativos.append(b[m].assign(q=q[m]))   # q[m] y no q: asignar q entero a un bloque vacío lo llena de filas
+    neg = pd.concat(negativos)
+    anulados = set(neg.id)
+    if neg.empty:
+        return anulados
+    cand = leer("select id, pedido_id, producto_id, cantidad from sucio.pedido_detalle "
+                "where pedido_id = any(%(ids)s) order by id", {"ids": neg.pedido_id.unique().tolist()})
+    cand["q"] = parse_monto(cand.cantidad)
+    cand = cand[cand.q > 0]
+    for _, r in neg.iterrows():
+        par = cand[(cand.pedido_id == r.pedido_id) & (cand.producto_id == r.producto_id)
+                   & (cand.q == -r.q) & ~cand.id.isin(anulados)]
+        if len(par):
+            anulados.add(par.id.iloc[0])
+    return anulados
+
+
+def limpiar_pedido_detalle():
+    t = "pedido_detalle"
+    pedidos = ids("pedido")
+    descartados = set(leer("select registro_id::bigint as id from auditoria.descartes "
+                           "where tabla = 'pedido'").id)
+    productos = ids("producto")
+    m_prod = mapa("producto")
+    comodin = leer("select id from limpio.producto where upper(btrim(descripcion)) = 'DESCONOCIDO'")
+    if len(comodin) != 1:
+        raise SystemExit("Falta (o está repetido) el producto 'DESCONOCIDO' en limpio.producto: "
+                         "lo crea el grupo de Productos.")
+    desconocido = int(comodin.id[0])
+    upb = leer("select id, unidades_por_bulto from limpio.producto").set_index("id").unidades_por_bulto
+    bonificaciones = ids("bonificacion")
+
+    anulados = renglones_anulados()
+
+    for d in leer_por_bloques(t, tamano=200_000):
+        # Renglones de pedidos que no están en limpio.
+        fuera = ~d.pedido_id.isin(pedidos)
+        de_descartado = fuera & d.pedido_id.isin(descartados)
+        descartar(d[de_descartado], t, "su pedido se descartó (prueba, copia u otro)")
+        descartar(d[fuera & ~de_descartado], t, "pedido inexistente")
+        d = d[~fuera].copy()
+
+        # Renglones anulados: pares +N / -N del mismo producto en el mismo pedido.
+        es_anulado = d.id.isin(anulados)
+        descartar(d[es_anulado], t, "renglón anulado (par positivo y negativo)")
+        d = d[~es_anulado].copy()
+        if d.empty:
+            continue
+
+        # float64 y no el tipo entero que a veces devuelve parse_monto: los cálculos dan decimales.
+        q, cu, pu, b, s = (parse_monto(d[c]).astype("float64") for c in
+                           ["cantidad", "cantidad_unidades", "precio_unitario", "porcentaje_bonificacion", "subtotal"])
+
+        # Signo invertido en la cantidad (el subtotal es positivo).
+        neg_q = q < 0
+        anotar(t, "cantidad negativa -> valor absoluto", neg_q.sum())
+        q, cu = q.abs(), cu.abs()
+
+        # Unidades escritas de varias formas.
+        um = d.unidad_medida.str.strip().str.lower().map(UNIDADES)
+        anotar(t, "unidad_medida -> unidad / bulto / pallet", (um != d.unidad_medida).sum())
+
+        completos = q.notna() & pu.notna() & b.notna() & s.notna()
+        en_rango = b.between(0, 100)
+
+        # Cantidad multiplicada por 100.
+        implicita = s / (pu * (1 - b / 100))
+        x100 = (completos & en_rango & (pu > 0) & ((_formula(q, pu, b) - s).abs() > 0.05)
+                & ((q - 100 * implicita).abs() < 0.01) & ((implicita - implicita.round()).abs() < 0.01))
+        q = q.where(~x100, q / 100)
+        anotar(t, "cantidad x100 -> dividida por 100", x100.sum())
+
+        # Precio en cero con subtotal: se perdió el precio.
+        p0 = completos & en_rango & (pu == 0) & (s > 0) & (q > 0)
+        pu = pu.where(~p0, s / (q * (1 - b / 100)))
+        anotar(t, "precio_unitario en 0 -> reconstruido con la fórmula", p0.sum())
+
+        # Bonificación fuera de 0-100: se recalcula confiando en el subtotal.
+        fuera_rango = completos & ~en_rango & (q * pu > 0)
+        b = b.where(~fuera_rango, (1 - s / (q * pu)) * 100)
+        anotar(t, "porcentaje_bonificacion fuera de 0-100 -> recalculado", fuera_rango.sum())
+
+        # Un valor roto entre cantidad, precio, bonificación y subtotal: se despeja.
+        rotos = q.isna().astype(int) + pu.isna().astype(int) + b.isna().astype(int) + s.isna().astype(int)
+        uno = rotos == 1
+        s = s.where(~(uno & s.isna()), _formula(q, pu, b))
+        q = q.where(~(uno & q.isna()), s / (pu * (1 - b / 100)))
+        pu = pu.where(~(uno & pu.isna()), s / (q * (1 - b / 100)))
+        b = b.where(~(uno & b.isna()), (1 - s / (q * pu)) * 100)
+        anotar(t, "un valor roto -> despejado de la fórmula", uno.sum())
+
+        # cantidad_unidades = cantidad x unidades por bulto (si el producto tiene ese dato).
+        prod = aplicar_mapa(d.producto_id, m_prod)
+        fac = prod.map(upb)
+        calculable = q.notna() & ((um == "unidad") | ((um == "bulto") & (fac > 0)))
+        nuevo_cu = np.where(um == "unidad", q, q * fac)
+        cambia = calculable & ((cu - nuevo_cu).abs() >= 0.001)
+        anotar(t, "cantidad_unidades recalculada", (cambia & cu.notna()).sum())
+        anotar(t, "cantidad_unidades vacía -> calculada", (calculable & cu.isna()).sum())
+        cu = cu.where(~calculable, nuevo_cu)
+
+        # Producto: mapa de duplicados; si no existe, el comodín DESCONOCIDO.
+        sin_producto = ~prod.isin(productos)
+        prod = prod.where(~sin_producto, desconocido)
+        anotar(t, "producto inexistente -> DESCONOCIDO", sin_producto.sum())
+
+        q, cu, pu, b, s = (x.where(np.isfinite(x)) for x in (q, cu, pu, b, s))
+        d["unidad_medida"] = um
+        d["producto_id"] = prod.astype("int64")
+        d["cantidad"], d["cantidad_unidades"] = q.round(3), cu.round(3)
+        d["precio_unitario"], d["subtotal"] = pu.round(2), s.round(2)
+        d["porcentaje_bonificacion"] = b.round(2).clip(lower=0).where(b.notna())
+        d["bonificacion_id"] = valido_o_nulo(d.bonificacion_id, bonificaciones, t,
+                                             "bonificacion inexistente -> vacío")
+
+        malo = (d[["cantidad", "cantidad_unidades", "precio_unitario", "porcentaje_bonificacion", "subtotal"]]
+                .isna().any(axis=1) | ~(d.cantidad > 0) | ~d.porcentaje_bonificacion.between(0, 100)
+                | d.unidad_medida.isna())
+        descartar(d[malo], t, "valores irrecuperables")
+        d = d[~malo]
+        copy_df(d, t)
+        anotar(t, "cargadas", len(d))
+
+
+def limpiar_autorizacion_crediticia(clientes_validos, m_cli):
+    t = "autorizacion_crediticia"
+    a = leer("select * from sucio.autorizacion_crediticia")
+    pedidos = leer("select id, cliente_id from limpio.pedido").set_index("id").cliente_id
+    sin_pedido = ~a.pedido_id.isin(pedidos.index)
+    descartar(a[sin_pedido], t, "su pedido se descartó o no existe")
+    a = a[~sin_pedido].copy()
+
+    a["cliente_id"] = aplicar_mapa(a.cliente_id, m_cli)
+    invalido = ~a.cliente_id.isin(clientes_validos)
+    a.loc[invalido, "cliente_id"] = a.pedido_id[invalido].map(pedidos)
+    anotar(t, "cliente inexistente -> cliente del pedido", invalido.sum())
+    anotar(t, "control: cliente distinto al del pedido (revisar)",
+           (a.cliente_id != a.pedido_id.map(pedidos)).sum())
+    a["usuario_id"] = valido_o_nulo(a.usuario_id, ids("usuario"), t, "usuario inexistente -> vacío")
+    copy_df(a, t)
+    anotar(t, "cargadas", len(a))
+
+
+def limpiar_autorizacion_bonificacion():
+    t = "autorizacion_bonificacion"
+    a = leer("select * from sucio.autorizacion_bonificacion")
+    renglones = ids("pedido_detalle")
+    sin_renglon = ~a.pedido_detalle_id.isin(renglones)
+    descartar(a[sin_renglon], t, "su renglón se descartó o no existe")
+    a = a[~sin_renglon].copy()
+    a["usuario_id"] = valido_o_nulo(a.usuario_id, ids("usuario"), t, "usuario inexistente -> vacío")
+    copy_df(a, t)
+    anotar(t, "cargadas", len(a))
+    # Control: el porcentaje del renglón tiene que coincidir con el autorizado.
+    dif = leer("""select count(*) as n from limpio.autorizacion_bonificacion a
+                  join limpio.pedido_detalle d on d.id = a.pedido_detalle_id
+                  where a.estado in ('aprobada', 'corregida')
+                    and abs(d.porcentaje_bonificacion - a.porcentaje_autorizado) >= 0.01""").n[0]
+    anotar(t, "control: renglón con bonificación distinta a la autorizada (revisar)", dif)
+
+
+# --------------------------------------------------------------------------- todo junto
+
+def limpiar():
+    exigir_cargadas("vendedor", "cliente", "usuario", "motivo_no_compra", "producto",
+                    "bonificacion", "carga")
+    conteo.clear()
+    vaciar()
+    clientes_validos = ids("cliente")
+    m_cli = mapa("cliente")
+    cliente_pedido, fuente_cliente = clientes_de_pedidos(clientes_validos, m_cli)
+
+    pasos = [
+        ("registro_gps", limpiar_registro_gps, ()),
+        ("visita", limpiar_visita, (clientes_validos, m_cli, cliente_pedido)),
+        ("pedido", limpiar_pedido, (clientes_validos, cliente_pedido, fuente_cliente)),
+        ("pedido_detalle", limpiar_pedido_detalle, ()),
+        ("autorizacion_crediticia", limpiar_autorizacion_crediticia, (clientes_validos, m_cli)),
+        ("autorizacion_bonificacion", limpiar_autorizacion_bonificacion, ()),
+    ]
+    for nombre, funcion, args in pasos:
+        print(f"  {nombre}...", flush=True)
+        funcion(*args)
+
+    print("\nFilas por regla (para 'Filas afectadas' en docs/decisiones_limpieza.md):")
+    for (tabla, regla), n in conteo.items():
+        print(f"  {tabla:26} {regla:70} {format(n, ',').replace(',', '.'):>10}")
+    return dict(conteo)
+
+
+if __name__ == "__main__":
+    limpiar()

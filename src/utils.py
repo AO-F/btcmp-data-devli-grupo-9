@@ -73,7 +73,9 @@ def parse_fecha(serie, formatos=FORMATOS_FECHA):
     """
     s = serie.astype("string").str.strip()
     s = s.mask(s.str.upper().isin(BASURA))
-    out = pd.Series(pd.NaT, index=s.index, dtype="datetime64[ns]")
+    # Microsegundos y no nanosegundos: con nanosegundos pandas no acepta años después de 2262,
+    # y en los datos hay años mal escritos como 2502 que hay que poder leer para corregirlos.
+    out = pd.Series(pd.NaT, index=s.index, dtype="datetime64[us]")
     for formato in formatos:
         falta = out.isna() & s.notna()
         if not falta.any():
@@ -81,7 +83,7 @@ def parse_fecha(serie, formatos=FORMATOS_FECHA):
         conv = pd.to_datetime(s[falta], format=formato, errors="coerce", utc="%z" in formato)
         if "%z" in formato:
             conv = conv.dt.tz_convert("America/Argentina/Buenos_Aires").dt.tz_localize(None)
-        out[falta] = conv.astype("datetime64[ns]")
+        out[falta] = conv.astype("datetime64[us]")
     return out
 
 

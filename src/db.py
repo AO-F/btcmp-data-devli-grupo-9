@@ -43,6 +43,9 @@ def conn_info():
         "user": _param("PGUSER", "postgres"),
         "password": _param("PGPASSWORD"),
         "sslmode": _param("PGSSLMODE", "require"),
+        # Las fechas sin zona del dataset son hora argentina: así se leen y se escriben bien
+        # aunque la base tenga otra zona configurada.
+        "options": "-c timezone=America/Argentina/Buenos_Aires",
     }
 
 
@@ -61,7 +64,7 @@ def engine():
             username=p["user"], password=p["password"],
             host=p["host"], port=p["port"], database=p["dbname"],
         )
-        _engine = create_engine(url, connect_args={"sslmode": p["sslmode"]})
+        _engine = create_engine(url, connect_args={"sslmode": p["sslmode"], "options": p["options"]})
     return _engine
 
 
