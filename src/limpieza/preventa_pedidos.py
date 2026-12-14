@@ -450,6 +450,8 @@ def rescatar_renglones_huerfanos(pedidos, descartados):
         if pos < len(vid) and vid[pos] - k <= 5:
             cands.append(int(vped[pos]))
         cands = list(dict.fromkeys(cands))
+        if len(cands) == 2 and cands[1] - cands[0] == 2 and (cands[0] + 1) in pedidos:
+            cands.append(cands[0] + 1)
         if cands:
             candidatos[int(k)] = cands
     if not candidatos:
@@ -784,8 +786,7 @@ def limpiar_pedido_detalle():
                         and abs(nuevo_neto - p_neto) < abs(cur_neto - p_neto) - 1.0
                     )
                     cierra_con_descarte = (
-                        tiene_desc
-                        and nuevo_neto <= p_neto + 1.0
+                        nuevo_neto <= p_neto + 1.0
                         and abs(nuevo_neto - p_neto) < 0.1 * abs(cur_neto - p_neto)
                     )
                     if cierra_exacto or cierra_con_descarte:
