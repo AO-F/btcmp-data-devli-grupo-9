@@ -423,7 +423,74 @@ def _formula(q, p, b):
     return q * p * (1 - b / 100)
 
 
-def renglones_anulados(m_prod):
+def rescatar_renglones_huerfanos(pedidos, descartados):
+    """Recupera renglones cuyo `pedido_id` quedó corrupto (apunta a un pedido que no existe).
+
+    Los renglones de un pedido se cargan con ids consecutivos, así que un renglón huérfano
+    queda entre los renglones de su pedido. Se le devuelve el pedido de sus vecinos válidos
+    solo si, además, la cabecera tiene lugar para él: `importe_neto` del pedido menos la
+    suma de sus renglones (sin repetidos) tiene que alcanzar para el subtotal del renglón.
+    Si hay dudas (vecinos de pedidos distintos sin que la cabecera desempate, o subtotal
+    ilegible), el renglón sigue descartándose. Devuelve {id_renglon: pedido_id}.
+    """
+    todo = leer("select id, pedido_id from sucio.pedido_detalle order by id")
+    valido = todo.pedido_id.isin(pedidos)
+    huerfanos = todo[~valido & ~todo.pedido_id.isin(descartados)]
+    if huerfanos.empty:
+        return {}
+    vid = todo.id[valido].to_numpy()
+    vped = todo.pedido_id[valido].to_numpy()
+
+    candidatos = {}
+    for k in huerfanos.id.to_numpy():
+        pos = int(np.searchsorted(vid, k))
+        cands = []
+        if pos > 0 and k - vid[pos - 1] <= 5:
+            cands.append(int(vped[pos - 1]))
+        if pos < len(vid) and vid[pos] - k <= 5:
+            cands.append(int(vped[pos]))
+        cands = list(dict.fromkeys(cands))
+        if cands:
+            candidatos[int(k)] = cands
+    if not candidatos:
+        return {}
+
+    peds = sorted({c for cs in candidatos.values() for c in cs})
+    lineas = leer("select id, pedido_id, producto_id, cantidad, subtotal from sucio.pedido_detalle "
+                  "where pedido_id = any(%(p)s) or id = any(%(i)s)",
+                  {"p": peds, "i": list(candidatos)})
+    lineas["s"] = parse_monto(lineas.subtotal).astype("float64")
+    lineas["q"] = parse_monto(lineas.cantidad).astype("float64")
+    subtotal = lineas.set_index("id").s
+    propias = (lineas[lineas.pedido_id.isin(peds) & lineas.s.notna()]
+               .drop_duplicates(["pedido_id", "producto_id", "q", "s"]))
+    suma = propias.groupby("pedido_id").s.sum()
+    neto = leer("select id, importe_neto from limpio.pedido where id = any(%(p)s)", {"p": peds})
+    neto = neto.set_index("id").importe_neto.astype("float64")
+    hueco = {p: neto.get(p, np.nan) - suma.get(p, 0.0) for p in peds}
+
+    rescate = {}
+    for k in sorted(candidatos):
+        cands = candidatos[k]
+        s = subtotal.get(k, np.nan)
+        if pd.isna(s):
+            if len(cands) == 1:
+                rescate[k] = cands[0]
+            continue
+        if s <= 0:   # renglón de anulación: se acepta si el vecino es inequívoco
+            if len(cands) == 1:
+                rescate[k] = cands[0]
+            continue
+        entran = [c for c in cands if pd.notna(hueco[c]) and hueco[c] >= s - max(1.0, 0.01 * s)]
+        if not entran:
+            continue
+        elegido = min(entran, key=lambda c: abs(hueco[c] - s))
+        rescate[k] = elegido
+        hueco[elegido] -= s
+    return rescate
+
+
+def renglones_anulados(m_prod, rescate=None):
     """Ids de los renglones anulados: cada renglón con subtotal negativo (aunque cantidad venga
     rota o su producto_id sea huérfano) y el renglón positivo del mismo pedido que lo anula."""
     negativos = []
@@ -436,6 +503,8 @@ def renglones_anulados(m_prod):
     if not negativos:
         return set()
     neg = pd.concat(negativos, ignore_index=True)
+    if rescate:
+        neg["pedido_id"] = neg.id.map(rescate).fillna(neg.pedido_id).astype("int64")
     neg["prod"] = aplicar_mapa(neg.producto_id, m_prod)
     anulados = set(neg.id)
     cand = leer("select id, pedido_id, producto_id, cantidad, subtotal from sucio.pedido_detalle "
@@ -476,9 +545,17 @@ def limpiar_pedido_detalle():
     upb = leer("select id, unidades_por_bulto from limpio.producto").set_index("id").unidades_por_bulto
     bonificaciones = ids("bonificacion")
 
-    anulados = renglones_anulados(m_prod)
+    rescate = rescatar_renglones_huerfanos(pedidos, descartados)
+    anulados = renglones_anulados(m_prod, rescate)
 
     for d in leer_por_bloques(t, tamano=200_000):
+        # Renglones con pedido_id corrupto que se pueden devolver a su pedido.
+        if rescate:
+            nuevo = d.id.map(rescate)
+            recuperado = nuevo.notna()
+            if recuperado.any():
+                d.loc[recuperado, "pedido_id"] = nuevo[recuperado].astype(d.pedido_id.dtype)
+                anotar(t, "renglón con pedido_id huérfano -> pedido de sus vecinos", recuperado.sum())
         # Renglones de pedidos que no están en limpio.
         fuera = ~d.pedido_id.isin(pedidos)
         de_descartado = fuera & d.pedido_id.isin(descartados)
