@@ -97,7 +97,10 @@ def vaciar(forzar=False):
     with conectar() as con:
         con.execute(f"truncate {', '.join('limpio.' + t for t in TABLAS)} cascade")
         con.execute("delete from auditoria.descartes where tabla = any(%s)", (TABLAS,))
-        con.execute("delete from auditoria.mapa_duplicados where entidad = 'pedido'")
+        con.execute(
+            "delete from auditoria.mapa_duplicados where entidad = any(%s)",
+            (["pedido", "pedido_detalle", "registro_gps"],),
+        )
 
 
 def valido_o_nulo(serie, validos, tabla, regla):
@@ -135,13 +138,41 @@ def clientes_de_pedidos(clientes_validos, m_cli):
 # --------------------------------------------------------------------------- tablas
 
 def limpiar_registro_gps():
-    """Nivel 2 (coordenadas en cero): en la etapa 1 se carga como está."""
+    """Descarta puntos sin señal (0, 0) y deduplica puntos idénticos (vendedor, fecha_hora, lat, lon)."""
     vendedores = ids("vendedor")
     for b in leer_por_bloques("registro_gps", tamano=200_000):
-        malo = ~b.vendedor_id.isin(vendedores)
-        descartar(b[malo], "registro_gps", "vendedor inexistente")
-        copy_df(b[~malo], "registro_gps")
-        anotar("registro_gps", "cargadas", (~malo).sum())
+        sin_vend = ~b.vendedor_id.isin(vendedores)
+        descartar(b[sin_vend], "registro_gps", "vendedor inexistente")
+        b = b[~sin_vend]
+
+        en_cero = (b.latitud == 0) & (b.longitud == 0)
+        descartar(b[en_cero], "registro_gps", "coordenadas en (0, 0) sin señal")
+        b = b[~en_cero]
+
+        copy_df(b, "registro_gps")
+
+    dups = leer("""
+        WITH g AS (
+            SELECT id,
+                   min(id) OVER (PARTITION BY vendedor_id, fecha_hora, latitud, longitud) AS id_bueno,
+                   row_number() OVER (
+                       PARTITION BY vendedor_id, fecha_hora, latitud, longitud ORDER BY id
+                   ) AS rn
+            FROM limpio.registro_gps
+        )
+        SELECT id AS id_viejo, id_bueno FROM g WHERE rn > 1 ORDER BY id
+    """)
+    if not dups.empty:
+        ejecutar(
+            "delete from limpio.registro_gps where id = any(%(ids)s)",
+            {"ids": dups["id_viejo"].astype(int).tolist()},
+        )
+        dups.insert(0, "entidad", "registro_gps")
+        copy_df(dups, "mapa_duplicados", schema="auditoria")
+        anotar("registro_gps", "punto duplicado -> auditoria.mapa_duplicados", len(dups))
+
+    n_final = int(leer("select count(*) as n from limpio.registro_gps").n[0])
+    anotar("registro_gps", "cargadas", n_final)
 
 
 def limpiar_visita(clientes_validos, m_cli, cliente_pedido):
@@ -294,9 +325,11 @@ def limpiar_pedido(clientes_validos, cliente_pedido, fuente_cliente):
         fh.loc[candidata_fh] = fh.loc[candidata_fh].where(~ok_rep, reparada)
         anotar(t, "fecha_hora con año mal escrito -> año de la entrega", int(ok_rep.sum()))
 
-    # Reparar también fecha_entrega si tenía año corrupto y fecha_hora es válida
+    # Reparar también fecha_entrega solo si tenía año corrupto (<2023 o >2026, ej. 2014/2052/2205/2502)
     fh_ok = fh.notna() & fh.dt.year.isin([2024, 2025, 2026])
-    fe_mala = (fe.isna() & p.fecha_entrega.notna()) | (fe.notna() & ~fe.dt.year.isin([2024, 2025, 2026]))
+    fe_mala = (fe.isna() & p.fecha_entrega.notna()) | (
+        fe.notna() & ((fe.dt.year < 2023) | (fe.dt.year > 2026))
+    )
     candidata_fe = fe_mala & fh_ok
     if candidata_fe.any():
         rep_fe = _reparar_anio_texto(
@@ -309,7 +342,27 @@ def limpiar_pedido(clientes_validos, cliente_pedido, fuente_cliente):
     sin_fecha = fh.isna() | ~fh.dt.year.isin([2024, 2025, 2026])
     descartar(p[sin_fecha], t, "fecha_hora ilegible")
     p, fh, fe = p[~sin_fecha].copy(), fh[~sin_fecha], fe[~sin_fecha]
-    p["fecha_hora"], p["fecha_entrega"] = fh, fe.dt.date
+
+    # Fecha de entrega anterior al pedido: reconstruir desde la fecha del reparto de su carga (o NULL)
+    fecha_reparto = leer(
+        "select c.id as carga_id, r.fecha from limpio.carga c "
+        "join limpio.reparto r on r.id = c.reparto_id"
+    ).set_index("carga_id")["fecha"]
+    fe_date = fe.dt.date
+    fh_date = fh.dt.date
+    entrega_invertida = fe.notna() & (fe_date < fh_date)
+    if entrega_invertida.any():
+        desde_rep = p.loc[entrega_invertida, "carga_id"].map(fecha_reparto)
+        desde_rep = desde_rep.where(desde_rep.notna() & (desde_rep >= fh_date[entrega_invertida]))
+        fe_date = fe_date.copy()
+        fe_date.loc[entrega_invertida] = desde_rep
+        anotar(
+            t,
+            "fecha_entrega anterior al pedido -> fecha del reparto (o vacía)",
+            int(entrega_invertida.sum()),
+        )
+
+    p["fecha_hora"], p["fecha_entrega"] = fh, fe_date
 
     # 6. Importes: basura -> vacío; bonificación sin signo; reconstrucción.
     b, bo, n = (parse_monto(p[c]).astype("float64")
@@ -502,7 +555,88 @@ def limpiar_pedido_detalle():
         descartar(d[malo], t, "valores irrecuperables")
         d = d[~malo]
         copy_df(d, t)
-        anotar(t, "cargadas", len(d))
+
+    # Deduplicación cross-bloque de renglones idénticos dentro del mismo pedido,
+    # solo cuando su eliminación acerca la suma del detalle al importe de cabecera
+    # (protege pedidos reales con dos renglones iguales legítimos).
+    cand_dups = leer("""
+        WITH grupos AS (
+            SELECT d.id,
+                   d.pedido_id,
+                   d.subtotal::float8 AS subtotal,
+                   (d.cantidad * d.precio_unitario)::float8 AS bruto_linea,
+                   row_number() OVER (
+                       PARTITION BY d.pedido_id, d.producto_id, d.cantidad, d.unidad_medida,
+                                    d.precio_unitario, d.porcentaje_bonificacion, d.subtotal
+                       ORDER BY
+                           EXISTS (
+                               SELECT 1 FROM sucio.autorizacion_bonificacion ab
+                               WHERE ab.pedido_detalle_id = d.id
+                           ) DESC,
+                           d.id ASC
+                   ) AS rn,
+                   first_value(d.id) OVER (
+                       PARTITION BY d.pedido_id, d.producto_id, d.cantidad, d.unidad_medida,
+                                    d.precio_unitario, d.porcentaje_bonificacion, d.subtotal
+                       ORDER BY
+                           EXISTS (
+                               SELECT 1 FROM sucio.autorizacion_bonificacion ab
+                               WHERE ab.pedido_detalle_id = d.id
+                           ) DESC,
+                           d.id ASC
+                   ) AS id_bueno
+            FROM limpio.pedido_detalle d
+        ),
+        tot AS (
+            SELECT p.id AS pedido_id,
+                   p.importe_neto::float8 AS p_neto,
+                   p.importe_bruto::float8 AS p_bruto,
+                   sum(d.subtotal)::float8 AS sum_neto,
+                   sum(d.cantidad * d.precio_unitario)::float8 AS sum_bruto
+            FROM limpio.pedido p
+            JOIN limpio.pedido_detalle d ON d.pedido_id = p.id
+            WHERE p.id IN (SELECT DISTINCT pedido_id FROM grupos WHERE rn > 1)
+            GROUP BY p.id, p.importe_neto, p.importe_bruto
+        )
+        SELECT g.id AS id_viejo, g.id_bueno, g.pedido_id, g.subtotal, g.bruto_linea,
+               t.p_neto, t.p_bruto, t.sum_neto, t.sum_bruto
+        FROM grupos g
+        JOIN tot t ON t.pedido_id = g.pedido_id
+        WHERE g.rn > 1
+        ORDER BY g.pedido_id, g.id DESC
+    """)
+
+    if not cand_dups.empty:
+        a_borrar = []
+        estado_ped = {}
+        for row in cand_dups.itertuples(index=False):
+            pid = row.pedido_id
+            if pid not in estado_ped:
+                estado_ped[pid] = [row.sum_neto, row.sum_bruto]
+            cur_neto, cur_bruto = estado_ped[pid]
+            if row.subtotal > 0:
+                es_copia = abs((cur_neto - row.subtotal) - row.p_neto) < abs(cur_neto - row.p_neto) - 0.01
+            else:
+                es_copia = abs((cur_bruto - row.bruto_linea) - row.p_bruto) < abs(cur_bruto - row.p_bruto) - 0.01
+            if es_copia:
+                a_borrar.append((int(row.id_viejo), int(row.id_bueno)))
+                estado_ped[pid][0] = cur_neto - row.subtotal
+                estado_ped[pid][1] = cur_bruto - row.bruto_linea
+
+        if a_borrar:
+            ids_borrar = [v for v, _ in a_borrar]
+            ejecutar(
+                "delete from limpio.pedido_detalle where id = any(%(ids)s)",
+                {"ids": ids_borrar},
+            )
+            df_mapa_det = pd.DataFrame(
+                [{"entidad": "pedido_detalle", "id_viejo": v, "id_bueno": b} for v, b in a_borrar]
+            )
+            copy_df(df_mapa_det, "mapa_duplicados", schema="auditoria")
+            anotar(t, "renglón duplicado -> auditoria.mapa_duplicados", len(a_borrar))
+
+    n_det_final = int(leer("select count(*) as n from limpio.pedido_detalle").n[0])
+    anotar(t, "cargadas", n_det_final)
 
 
 def limpiar_autorizacion_crediticia(clientes_validos, m_cli):
@@ -527,6 +661,7 @@ def limpiar_autorizacion_crediticia(clientes_validos, m_cli):
 def limpiar_autorizacion_bonificacion():
     t = "autorizacion_bonificacion"
     a = leer("select * from sucio.autorizacion_bonificacion")
+    a["pedido_detalle_id"] = aplicar_mapa(a.pedido_detalle_id, mapa("pedido_detalle"))
     renglones = ids("pedido_detalle")
     sin_renglon = ~a.pedido_detalle_id.isin(renglones)
     descartar(a[sin_renglon], t, "su renglón se descartó o no existe")

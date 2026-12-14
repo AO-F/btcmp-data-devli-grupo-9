@@ -494,13 +494,46 @@ def limpiar_comprobante(resumen, dry_run=False, usar_padres_sucio=False):
     vto_malo = fuera_de_rango(df["fecha_vencimiento"]) | (
         vto_orig.notna() & df["fecha_vencimiento"].isna()
     )
-    resumen["comprobante: fecha_vencimiento reparada/nulificada"] = int(vto_malo.sum())
-    if vto_malo.any():
+    reparadas_vto = 0
+    for idx in df.index[vto_malo]:
+        if pd.notna(df.at[idx, "fecha"]):
+            nueva_vto = _reparar_fecha_anio_corrupto(
+                vto_orig.at[idx], df.at[idx, "fecha"], permitir_salto_anio=True
+            )
+            if pd.notna(nueva_vto) and nueva_vto >= df.at[idx, "fecha"]:
+                df.at[idx, "fecha_vencimiento"] = nueva_vto
+                reparadas_vto += 1
+            else:
+                df.at[idx, "fecha_vencimiento"] = pd.NaT
+    resumen["comprobante: fecha_vencimiento anio corrupto reparada"] = reparadas_vto
+
+    # Completar fecha_vencimiento faltante: contado -> misma fecha; cta_cte -> plazo habitual del cliente
+    vto_nulo = df["fecha_vencimiento"].isna() & df["fecha"].notna()
+    if vto_nulo.any():
         es_contado = df["condicion_venta"] == "contado"
-        df.loc[vto_malo & es_contado, "fecha_vencimiento"] = df.loc[
-            vto_malo & es_contado, "fecha"
+        df.loc[vto_nulo & es_contado, "fecha_vencimiento"] = df.loc[vto_nulo & es_contado, "fecha"]
+
+        sanos_cc = df[
+            ~es_contado
+            & df["fecha_vencimiento"].notna()
+            & df["fecha"].notna()
+            & (df["fecha_vencimiento"] >= df["fecha"])
         ]
-        df.loc[vto_malo & ~es_contado, "fecha_vencimiento"] = pd.NaT
+        if not sanos_cc.empty:
+            plazos = (sanos_cc["fecha_vencimiento"] - sanos_cc["fecha"]).dt.days
+            plazo_cli = plazos.groupby(sanos_cc["cliente_id"]).median().round()
+            plazo_global = int(round(float(plazos.median())))
+        else:
+            plazo_cli = pd.Series(dtype="float64")
+            plazo_global = 15
+
+        faltan_cc = df["fecha_vencimiento"].isna() & ~es_contado & df["fecha"].notna()
+        if faltan_cc.any():
+            dias = df.loc[faltan_cc, "cliente_id"].map(plazo_cli).fillna(plazo_global).astype(int)
+            df.loc[faltan_cc, "fecha_vencimiento"] = (
+                df.loc[faltan_cc, "fecha"] + pd.to_timedelta(dias, unit="D")
+            )
+        resumen["comprobante: fecha_vencimiento nula completada"] = int(vto_nulo.sum())
 
     # 5. Reconstrucción de importe_total basura
     imp_falta = df["importe_total"].isna()
@@ -605,9 +638,13 @@ def limpiar_cobranza(
         liq_fechas = leer("select id, fecha from limpio.liquidacion").set_index("id")["fecha"]
 
     if comp_df_override is not None:
-        comp_fechas = comp_df_override.set_index("id")["fecha"]
+        comp_ref = comp_df_override.set_index("id")[["fecha", "fecha_vencimiento"]]
     else:
-        comp_fechas = leer("select id, fecha from limpio.comprobante").set_index("id")["fecha"]
+        comp_ref = leer(
+            "select id, fecha, fecha_vencimiento from limpio.comprobante"
+        ).set_index("id")
+    comp_fechas = comp_ref["fecha"]
+    comp_vtos = comp_ref["fecha_vencimiento"]
 
     mapa_cli = {} if usar_padres_sucio else _cargar_mapa("cliente")
     if mapa_comp_override is not None:
@@ -666,6 +703,66 @@ def limpiar_cobranza(
                 df.at[idx, "fecha"] = nueva
                 reparadas_fecha += 1
     resumen["cobranza: fecha reparada desde liquidacion/comprobante"] = reparadas_fecha
+
+    # 4b. Detectar y corregir fechas en formato estadounidense MM/DD/YYYY (ej. '01/03/2024' = 3 de enero)
+    es_barra = fecha_orig.astype("string").str.strip().str.fullmatch(r"\d{2}/\d{2}/\d{4}").fillna(False)
+    corregidas_mdy = 0
+    if es_barra.any():
+        ref_liq = df["liquidacion_id"].map(liq_fechas)
+        ref_comp = df["_comp_id"].map(comp_fechas)
+        ref_vto = df["_comp_id"].map(comp_vtos)
+        # Fechas ya presentes en otras cobranzas del mismo comprobante (detecta par duplicado con ISO vs MM/DD/YYYY)
+        fechas_por_comp = {}
+        for cid, fval in zip(df.loc[~es_barra, "_comp_id"], df.loc[~es_barra, "fecha"]):
+            if pd.notna(cid) and pd.notna(fval):
+                fechas_por_comp.setdefault(cid, set()).add(pd.Timestamp(fval))
+
+        for idx in df.index[es_barra]:
+            s = str(fecha_orig.at[idx]).strip()
+            p1, p2, anio_s = int(s[0:2]), int(s[3:5]), int(s[6:10])
+            # Caso inequívoco: MM <= 12 y DD > 12 (parse_fecha como DD/MM devolvió NaT)
+            if p1 <= 12 and p2 > 12:
+                try:
+                    df.at[idx, "fecha"] = pd.Timestamp(year=anio_s, month=p1, day=p2)
+                    corregidas_mdy += 1
+                except ValueError:
+                    pass
+                continue
+
+            if p1 > 12 or p2 > 12 or p1 == p2 or pd.isna(df.at[idx, "fecha"]):
+                continue
+
+            d_dmy = pd.Timestamp(df.at[idx, "fecha"])  # YYYY-p2-p1
+            try:
+                d_mdy = pd.Timestamp(year=anio_s, month=p1, day=p2)
+            except ValueError:
+                continue
+
+            cambiar = False
+            cid = df.at[idx, "_comp_id"]
+            l_ref = ref_liq.at[idx]
+            c_ref = ref_comp.at[idx]
+            v_ref = ref_vto.at[idx]
+
+            if pd.notna(cid) and d_mdy in fechas_por_comp.get(cid, ()):
+                cambiar = True
+            elif pd.notna(l_ref):
+                l_ts = pd.Timestamp(l_ref)
+                if abs((d_dmy - l_ts).days) > 5 and abs((d_mdy - l_ts).days) <= 5:
+                    cambiar = True
+            elif pd.notna(c_ref):
+                c_ts = pd.Timestamp(c_ref)
+                v_ts = pd.Timestamp(v_ref) if pd.notna(v_ref) else c_ts + pd.Timedelta(days=15)
+                if d_dmy < c_ts and d_mdy >= c_ts:
+                    cambiar = True
+                elif d_mdy >= c_ts and (abs((d_mdy - v_ts).days) + 14 < abs((d_dmy - v_ts).days)):
+                    cambiar = True
+
+            if cambiar:
+                df.at[idx, "fecha"] = d_mdy
+                corregidas_mdy += 1
+
+    resumen["cobranza: fecha MM/DD/YYYY corregida a DD/MM/YYYY"] = corregidas_mdy
 
     lista_desc = []
 
