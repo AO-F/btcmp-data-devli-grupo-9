@@ -6,6 +6,7 @@ Decisiones tomadas al armar las consultas de esta carpeta, sobre el modelo de la
 | --- | --- | --- | --- |
 | 1 | A quién se le cuenta cada cosa | La venta y los pedidos van al **vendedor atribuido** del pedido; las visitas, al **vendedor que visitó** (decisión 6 del documento de KPIs). | `01`, `04`, `06` / `02`, `05`, `07`, `08` |
 | 2 | Cobertura de cartera | Visitados por **su vendedor asignado** sobre clientes activos asignados. Si contara cualquier visita, las suplencias podrían llevarla a más del 100 %. La cartera es la **actual**: la base no guarda la historia de asignaciones. | `03` |
+| 2b | Cliente activo en cartera | Misma regla que la pestaña Clientes (decisión 2): filas solo desde el mes de alta, y en cada mes está en cartera si está activo hoy o si compró o fue visitado en ese mes o en los 3 anteriores. La aplica el script que llena `fact_cartera_mensual`. | `03` |
 | 3 | Cobertura con varios meses | Suma de visitados sobre suma de asignados: es el promedio ponderado de la cobertura de cada mes. | `03` |
 | 4 | Gráficos sin filtro de vendedor | El ranking de venta y la dispersión pedidos × ticket comparan vendedores entre sí; con un solo vendedor pierden sentido, así que no se conectan al filtro Vendedor. | `01`, `04` |
 | 5 | Ticket promedio (drop size) | Venta neta real sobre pedidos entregados, **sin contar los pedidos sin cargo** (decisión 4). | `04` |
@@ -22,10 +23,6 @@ Las mismas que la pestaña Clientes (`sql/dashboard/clientes/decisiones.md`):
 
 ## Pendiente
 
-- **Definición de `es_activo_cartera`:** hay dos propuestas y hay que quedarse con una antes de escribir el script del `dw`.
-  La de la pestaña Clientes (ya dado de alta y, si hoy está inactivo, todavía no pasó su última compra) y la de esta
-  pestaña (ya dado de alta y, además, activo hoy o con compra o visita en ese mes o en los 3 anteriores). Las
-  consultas no cambian: cambia lo que cuenta la cobertura.
 - **Clientes con pedidos antes de su fecha de alta:** en una copia local de `limpio` aparecen pedidos anteriores al
   mes de alta del cliente. Hay que confirmarlo en la RDS y decidir si se corrige `fecha_alta` en la limpieza o se usa
   en el `dw` la fecha más temprana entre el alta y la primera actividad.
