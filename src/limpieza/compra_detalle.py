@@ -6,8 +6,8 @@ Limpieza de detalles de compra.
 - Valida compras, productos, cantidades y costos.
 """
 
-from src.db import leer
-from src.limpieza.producto import MAPA_PRODUCTOS
+from db import leer
+from limpieza.producto import MAPA_PRODUCTOS
 
 
 COLUMNAS = [

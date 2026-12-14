@@ -8,9 +8,9 @@ Limpieza de producto.
 - Clasifica los diez productos que no tenían familia.
 """
 
-from src.db import leer
-from src.limpieza.familia_producto import MAPA_FAMILIAS
-from src.limpieza.marca import MAPA_MARCAS
+from db import leer
+from limpieza.familia_producto import MAPA_FAMILIAS
+from limpieza.marca import MAPA_MARCAS
 import pandas as pd
 import re
 import unicodedata
@@ -101,6 +101,16 @@ def preparar_productos(df):
         ~productos["id"].isin(MAPA_PRODUCTOS)
     ].copy()
 
+    # Normalizar descripciones (mayúsculas, sin espacios dobles ni en extremos).
+    productos["descripcion"] = (
+        productos["descripcion"]
+        .astype("string")
+        .str.normalize("NFKC")
+        .str.upper()
+        .str.replace(r"\s+", " ", regex=True)
+        .str.strip()
+    )
+
     # Corregir pesos negativos.
     productos["peso_kg"] = productos["peso_kg"].abs()
 
@@ -141,9 +151,25 @@ def preparar_productos(df):
         MAPA_MARCAS
     )
 
+    # Reconstruir pesos en cero (peso_kg == 0) usando productos hermanos equivalentes.
+    pesos_cero = productos["peso_kg"].notna() & (productos["peso_kg"] == 0)
+    if pesos_cero.any():
+        sanos = productos[productos["peso_kg"] > 0]
+        med_fmu = sanos.groupby(["familia_id", "marca_id", "unidades_por_bulto"])["peso_kg"].median()
+        med_fu = sanos.groupby(["familia_id", "unidades_por_bulto"])["peso_kg"].median()
+        med_f = sanos.groupby("familia_id")["peso_kg"].median()
+        for idx in productos.index[pesos_cero]:
+            r = productos.loc[idx]
+            nuevo_peso = med_fmu.get((r["familia_id"], r["marca_id"], r["unidades_por_bulto"]))
+            if pd.isna(nuevo_peso):
+                nuevo_peso = med_fu.get((r["familia_id"], r["unidades_por_bulto"]))
+            if pd.isna(nuevo_peso):
+                nuevo_peso = med_f.get(r["familia_id"])
+            productos.at[idx, "peso_kg"] = round(float(nuevo_peso), 3)
+
     # Verificar pesos y descripciones duplicadas restantes.
-    if (productos["peso_kg"].dropna() < 0).any():
-        raise ValueError("Quedaron pesos negativos.")
+    if (productos["peso_kg"].dropna() <= 0).any():
+        raise ValueError("Quedaron pesos nulos/cero o negativos.")
 
     normalizadas = productos["descripcion"].apply(
         normalizar_descripcion

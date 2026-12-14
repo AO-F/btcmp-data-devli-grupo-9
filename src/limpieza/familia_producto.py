@@ -13,7 +13,7 @@ Este módulo todavía no realiza escrituras en la base de datos.
 
 import re
 import unicodedata
-from src.db import leer
+from db import leer
 import pandas as pd
 
 

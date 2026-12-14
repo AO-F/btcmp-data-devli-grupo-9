@@ -7,7 +7,7 @@ Limpieza de proveedores.
 - Valida el formato de CUIT y los plazos de pago.
 """
 
-from src.db import leer
+from db import leer
 
 
 COLUMNAS = [

@@ -7,7 +7,7 @@ Limpieza de pagos a proveedores.
 - Valida importes y fechas.
 """
 
-from src.db import leer
+from db import leer
 
 
 COLUMNAS = [

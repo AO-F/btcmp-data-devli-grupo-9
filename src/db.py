@@ -12,8 +12,10 @@ Uso típico:
         copy_df(bloque_limpio, "pedido_detalle")
 """
 
+import contextlib
 import io
 import os
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -24,7 +26,40 @@ from sqlalchemy.engine import URL
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
+# Evita que `import db` e `import src.db` creen dos instancias separadas del módulo
+sys.modules.setdefault("db", sys.modules[__name__])
+sys.modules.setdefault("src.db", sys.modules[__name__])
+
 _engine = None
+_sa_con_simulacro = None
+_raw_con_simulacro = None
+
+
+class _ConexionSimulacroProxy:
+    """Envuelve la conexión psycopg activa durante `simulacro_transaccional()`.
+
+    Al salir de `with conectar() as con:` NO hace commit ni cierra la conexión,
+    para que todo el pipeline corra dentro de una única transacción que al final
+    hace ROLLBACK garantizado.
+    """
+
+    def __init__(self, raw_con):
+        self._raw_con = raw_con
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def commit(self):
+        pass
+
+    def close(self):
+        pass
+
+    def __getattr__(self, nombre):
+        return getattr(self._raw_con, nombre)
 
 
 def _param(nombre, defecto=None):
@@ -43,11 +78,18 @@ def conn_info():
         "user": _param("PGUSER", "postgres"),
         "password": _param("PGPASSWORD"),
         "sslmode": _param("PGSSLMODE", "require"),
+        # Las fechas sin zona del dataset son hora argentina: así se leen y se escriben bien
+        # aunque la base tenga otra zona configurada.
+        "options": "-c timezone=America/Argentina/Buenos_Aires",
     }
 
 
 def conectar(autocommit=False):
     """Conexión directa de psycopg. Se usa con `with conectar() as con: ...`."""
+    if _raw_con_simulacro is not None:
+        if autocommit:
+            raise RuntimeError("No se puede usar autocommit=True dentro de simulacro_transaccional()")
+        return _ConexionSimulacroProxy(_raw_con_simulacro)
     return psycopg.connect(**conn_info(), autocommit=autocommit)
 
 
@@ -61,8 +103,46 @@ def engine():
             username=p["user"], password=p["password"],
             host=p["host"], port=p["port"], database=p["dbname"],
         )
-        _engine = create_engine(url, connect_args={"sslmode": p["sslmode"]})
+        _engine = create_engine(url, connect_args={"sslmode": p["sslmode"], "options": p["options"]})
     return _engine
+
+
+@contextlib.contextmanager
+def simulacro_transaccional():
+    """Ejecuta todas las operaciones (`leer`, `ejecutar`, `copy_df`) en una sola
+    transacción de PostgreSQL y hace ROLLBACK garantizado al salir.
+
+    Permite probar `run_limpieza.py --dry-run` validando todas las restricciones
+    reales del DDL de `limpio` (PK, FK, UNIQUE, CHECK, NOT NULL, COPY) sin dejar
+    ningún cambio persistido en RDS.
+    """
+    global _sa_con_simulacro, _raw_con_simulacro
+    if _sa_con_simulacro is not None:
+        yield
+        return
+
+    sa_con = engine().connect()
+    trans = sa_con.begin()
+    raw_con = getattr(sa_con.connection, "driver_connection", None)
+    if raw_con is None:
+        raw_con = sa_con.connection.dbapi_connection
+
+    _sa_con_simulacro = sa_con
+    _raw_con_simulacro = raw_con
+    try:
+        yield
+    finally:
+        _sa_con_simulacro = None
+        _raw_con_simulacro = None
+        try:
+            trans.rollback()
+        except Exception:
+            try:
+                raw_con.rollback()
+            except Exception:
+                pass
+        finally:
+            sa_con.close()
 
 
 def ejecutar(sql, params=None):
@@ -73,7 +153,8 @@ def ejecutar(sql, params=None):
 
 def leer(sql, params=None):
     """Devuelve el resultado de una consulta como DataFrame."""
-    return pd.read_sql(sql, engine(), params=params)
+    destino = _sa_con_simulacro if _sa_con_simulacro is not None else engine()
+    return pd.read_sql(sql, destino, params=params)
 
 
 def leer_por_bloques(tabla, schema="sucio", tamano=200_000, id_col="id", columnas="*"):

@@ -6,7 +6,7 @@ Limpieza de depósitos.
 - Valida descripciones, ubicaciones y claves foráneas.
 """
 
-from src.db import leer
+from db import leer
 
 
 COLUMNAS = ["id", "descripcion", "ubicacion", "sucursal_id"]

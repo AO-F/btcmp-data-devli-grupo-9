@@ -7,7 +7,8 @@ Tablas, en orden de carga (padres antes que hijas, como en el DDL):
 
 Reglas de nivel 1 (las decisiones y sus motivos van en docs/decisiones_limpieza.md):
 
-- cliente de prueba (codigo '0'): se descarta y queda en `auditoria.descartes`.
+- clientes de prueba (ids 4231, 4232 y 4233 / codigo '0'): se descartan y quedan en
+  `auditoria.descartes`.
 - clientes copia (codigo de 7 digitos = codigo original + 900.000): se conserva el original
   y el mapa copia -> original queda en `auditoria.mapa_duplicados` (entidad 'cliente').
   Ese mapa lo usan las tablas de otros bloques que apuntan a cliente (pedido, visita, ...).
@@ -34,6 +35,7 @@ Desde run_limpieza.py:
 """
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -43,7 +45,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from db import conectar, copy_df, ejecutar, leer  # noqa: E402
-from utils import descartes  # noqa: E402
+from utils import descartes, norm_texto  # noqa: E402
 
 # Orden de carga = orden del DDL de limpio
 TABLAS = [
@@ -54,6 +56,7 @@ TABLAS = [
 ]
 
 CODIGO_PRUEBA = "0"
+IDS_CLIENTE_PRUEBA = {4231, 4232, 4233}
 DESPLAZAMIENTO_COPIA = 900_000
 
 # Clave en minusculas y sin espacios en los extremos -> valor que acepta el CHECK de limpio
@@ -65,6 +68,129 @@ CONDICION_VENTA = {
     "cta. cte.": "cuenta_corriente",
     "cta cte": "cuenta_corriente",
 }
+
+CONDICION_FISCAL = {
+    "CONSUMIDOR FINAL": "CONSUMIDOR FINAL",
+    "CF": "CONSUMIDOR FINAL",
+    "C F": "CONSUMIDOR FINAL",
+    "CONS FINAL": "CONSUMIDOR FINAL",
+    "C FINAL": "CONSUMIDOR FINAL",
+    "RESP MONOTRIBUTO": "RESP. MONOTRIBUTO",
+    "RESPONSABLE MONOTRIBUTO": "RESP. MONOTRIBUTO",
+    "MONOTRIBUTO": "RESP. MONOTRIBUTO",
+    "MONOTRIBUTISTA": "RESP. MONOTRIBUTO",
+    "MT": "RESP. MONOTRIBUTO",
+    "M T": "RESP. MONOTRIBUTO",
+    "RM": "RESP. MONOTRIBUTO",
+    "R M": "RESP. MONOTRIBUTO",
+    "RESP INSCRIPTO": "RESP. INSCRIPTO",
+    "RESPONSABLE INSCRIPTO": "RESP. INSCRIPTO",
+    "IVA RESPONSABLE INSCRIPTO": "RESP. INSCRIPTO",
+    "RI": "RESP. INSCRIPTO",
+    "R I": "RESP. INSCRIPTO",
+    "NO CATEGORIZADO": "NO CATEGORIZADO",
+    "SIN CATEGORIZAR": "NO CATEGORIZADO",
+    "NC": "NO CATEGORIZADO",
+    "N C": "NO CATEGORIZADO",
+    "EXENTO": "EXENTO",
+    "IVA EXENTO": "EXENTO",
+}
+
+
+def _reparar_mojibake_serie(serie):
+    def _fix(val):
+        if pd.isna(val):
+            return pd.NA
+        s = str(val)
+        if "Ã" in s or "ã" in s:
+            s = (
+                s.replace("Ã‘", "Ñ")
+                .replace("Ã±", "ñ")
+                .replace("ã‘", "ñ")
+                .replace("ã±", "ñ")
+            )
+            for enc in ("cp1252", "latin1"):
+                if "Ã" not in s and "ã" not in s:
+                    break
+                try:
+                    s = s.encode(enc).decode("utf-8")
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    pass
+        return s
+
+    return serie.map(_fix).astype("string")
+
+
+def _normalizar_condicion_fiscal(serie):
+    limpia = norm_texto(_reparar_mojibake_serie(serie), sin_acentos=True)
+    clave = limpia.str.replace(r"[^A-Z0-9 ]", " ", regex=True).str.replace(r"\s+", " ", regex=True).str.strip()
+    mapeada = clave.map(CONDICION_FISCAL)
+    return mapeada.fillna(limpia)
+
+
+def _normalizar_cuit(serie):
+    def _fix(val):
+        if pd.isna(val):
+            return pd.NA
+        d = re.sub(r"\D", "", str(val))
+        if len(d) == 11:
+            return f"{d[:2]}-{d[2:10]}-{d[10]}"
+        return pd.NA
+
+    return serie.map(_fix).astype("string")
+
+
+def _normalizar_telefono(serie, prefijos_area):
+    def _fix(val, pref):
+        if pd.isna(val):
+            return pd.NA
+        d = re.sub(r"\D", "", str(val))
+        if not d:
+            return pd.NA
+        if d.startswith("549"):
+            d = d[3:]
+        elif d.startswith("54"):
+            d = d[2:]
+        if d.startswith("0"):
+            d = d[1:]
+        if len(d) == 12 and d[:3] in ("379", "362") and d[3:5] == "15":
+            d = d[:3] + d[5:]
+        elif len(d) == 11 and d[:3] in ("379", "362") and d[3:5] == "15":
+            d = d[:3] + "4" + d[5:]
+        elif len(d) == 7:
+            d = f"{pref}{d}"
+        return d
+
+    return pd.Series(
+        [_fix(v, p) for v, p in zip(serie, prefijos_area)],
+        index=serie.index,
+        dtype="string",
+    )
+
+
+def _normalizar_direccion(serie, localidades_zona):
+    def _fix(val, loc):
+        if pd.isna(val):
+            return pd.NA
+        s = str(val).strip()
+        if not s:
+            return pd.NA
+        s = re.sub(r"^(?:AVDA\.?|AVENIDA|AV\.?)\s+", "AV. ", s, flags=re.IGNORECASE)
+        s = re.sub(
+            r"(?:,|\s+-)\s*(?:CTES\.?|CORRIENTES|RCIA\.?|RESISTENCIA|BARRANQUERAS)\.?\s*$",
+            "",
+            s,
+            flags=re.IGNORECASE,
+        ).strip()
+        if pd.notna(loc) and str(loc).strip():
+            return f"{s}, {str(loc).strip().upper()}"
+        return s
+
+    return pd.Series(
+        [_fix(v, loc) for v, loc in zip(serie, localidades_zona)],
+        index=serie.index,
+        dtype="string",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +286,7 @@ def vaciar(forzar=False):
 # cliente
 # ---------------------------------------------------------------------------
 
-def limpiar_cliente(vendedores, resumen):
+def limpiar_cliente(vendedores, zonas, resumen):
     """Limpia cliente y lo carga. Devuelve los ids validos y el mapa {id_copia: id_original}."""
     cli = _leer_sucio("cliente")
     for col in ("zona_id", "vendedor_id", "lista_precios_id"):
@@ -168,13 +294,19 @@ def limpiar_cliente(vendedores, resumen):
     resumen["cliente: filas en sucio"] = len(cli)
     codigo = cli["codigo"].astype("string").str.strip()
 
-    # 1. Registro de prueba -> descartes
-    es_prueba = codigo == CODIGO_PRUEBA
+    # 1. Registros de prueba (ids 4231, 4232, 4233 / codigo '0') -> descartes
+    es_copia_raw = codigo.str.fullmatch(r"\d{7}").fillna(False).astype(bool)
+    es_prueba = (codigo == CODIGO_PRUEBA) | cli["id"].isin(IDS_CLIENTE_PRUEBA)
+    codigos_prueba = set(codigo[es_prueba & ~es_copia_raw].dropna().tolist())
+    if codigos_prueba and es_copia_raw.any():
+        cod_orig_copia = (codigo[es_copia_raw].astype("int64") - DESPLAZAMIENTO_COPIA).astype(str)
+        es_prueba.loc[cod_orig_copia[cod_orig_copia.isin(codigos_prueba)].index] = True
+
     copy_df(
-        descartes(cli[es_prueba], "cliente", "registro de prueba (codigo 0)"),
+        descartes(cli[es_prueba], "cliente", "cliente de prueba"),
         "descartes", schema="auditoria",
     )
-    resumen["cliente: descartados (registro de prueba)"] = int(es_prueba.sum())
+    resumen["cliente: descartados (clientes de prueba)"] = int(es_prueba.sum())
     cli, codigo = cli[~es_prueba], codigo[~es_prueba]
 
     # 2. Copias: codigo de 7 digitos = codigo del original + 900.000
@@ -241,6 +373,68 @@ def limpiar_cliente(vendedores, resumen):
     resumen["cliente: sin vendedor al final"] = int(cli["vendedor_id"].isna().sum())
     resumen["cliente: sin zona al final"] = int(cli["zona_id"].isna().sum())
 
+    # 7. Encoding UTF-8 roto (Ã‘ -> Ñ), mayúsculas y espacios en textos
+    for col in ("nombre", "apellido", "razon_social", "nombre_comercial", "direccion"):
+        antes = cli[col].astype("string")
+        limpia = norm_texto(_reparar_mojibake_serie(antes), sin_acentos=False)
+        if col == "razon_social":
+            resumen["cliente: razon_social normalizada (encoding/mayusculas/espacios)"] = int(
+                (limpia.fillna("") != antes.fillna("")).sum()
+            )
+        cli[col] = limpia
+
+    # 8. Dirección: unificar prefijo 'AV.' y localidad final según zona
+    loc_por_zona = zonas.set_index("id")["localidad"]
+    suc_por_zona = zonas.set_index("id")["sucursal_id"]
+    locs_cli = cli["zona_id"].map(loc_por_zona)
+    dir_antes = cli["direccion"].copy()
+    cli["direccion"] = _normalizar_direccion(cli["direccion"], locs_cli)
+    resumen["cliente: direccion normalizada (AV. y localidad)"] = int(
+        (cli["direccion"].fillna("") != dir_antes.fillna("")).sum()
+    )
+
+    # 9. Condición fiscal -> 4 valores canónicos
+    cf_antes = cli["condicion_fiscal"].astype("string")
+    cli["condicion_fiscal"] = _normalizar_condicion_fiscal(cf_antes)
+    resumen["cliente: condicion_fiscal normalizada"] = int(
+        (cli["condicion_fiscal"].fillna("") != cf_antes.fillna("")).sum()
+    )
+
+    # 10. CUIT -> XX-XXXXXXXX-X (los truncados de <11 dígitos pasan a NULL)
+    cuit_antes = cli["cuit"].astype("string")
+    cli["cuit"] = _normalizar_cuit(cuit_antes)
+    resumen["cliente: cuit normalizado o nulificado por incompleto"] = int(
+        (cli["cuit"].fillna("<NULL>") != cuit_antes.fillna("<NULL>")).sum()
+    )
+
+    # 11. Teléfono -> 10 dígitos con característica (379 Corrientes / 362 Resistencia)
+    pref_area = cli["zona_id"].map(suc_por_zona).map({1: "379", 2: "362"}).fillna("379")
+    tel_antes = cli["telefono"].astype("string")
+    cli["telefono"] = _normalizar_telefono(tel_antes, pref_area)
+    resumen["cliente: telefono normalizado a 10 digitos"] = int(
+        (cli["telefono"].fillna("") != tel_antes.fillna("")).sum()
+    )
+
+    # 12. Coordenadas: (0,0) -> NULL; signo positivo -> hemisferio sur/oeste; lat/lon invertidas -> intercambiar
+    en_cero = (cli["latitud"] == 0) & (cli["longitud"] == 0)
+    cli.loc[en_cero, ["latitud", "longitud"]] = float("nan")
+    resumen["cliente: coordenadas (0, 0) -> NULL"] = int(en_cero.sum())
+
+    lat_positiva = cli["latitud"].notna() & (cli["latitud"] > 0)
+    cli.loc[lat_positiva, "latitud"] = -cli.loc[lat_positiva, "latitud"]
+    lon_positiva = cli["longitud"].notna() & (cli["longitud"] > 0)
+    cli.loc[lon_positiva, "longitud"] = -cli.loc[lon_positiva, "longitud"]
+    resumen["cliente: latitud positiva corregida a hemisferio sur"] = int(
+        (lat_positiva | lon_positiva).sum()
+    )
+
+    invertidas = cli["latitud"].notna() & (cli["latitud"] < -40) & (cli["longitud"] > -40)
+    if invertidas.any():
+        lat_tmp = cli.loc[invertidas, "latitud"].copy()
+        cli.loc[invertidas, "latitud"] = cli.loc[invertidas, "longitud"]
+        cli.loc[invertidas, "longitud"] = lat_tmp
+    resumen["cliente: coordenadas lat/lon invertidas corregidas"] = int(invertidas.sum())
+
     resumen["cliente: filas cargadas"] = copy_df(cli, "cliente")
     return set(cli["id"].astype(int)), mapa
 
@@ -288,7 +482,8 @@ def limpiar(forzar=False):
         _copiar_sin_cambios(tabla, resumen)
 
     vendedores = leer("select id, zona_id from limpio.vendedor")
-    ids_validos, mapa = limpiar_cliente(vendedores, resumen)
+    zonas = leer("select id, localidad, sucursal_id from limpio.zona")
+    ids_validos, mapa = limpiar_cliente(vendedores, zonas, resumen)
     _hija_de_cliente("cliente_dia_visita", ["cliente_id", "dia_semana"], ids_validos, mapa, resumen)
 
     for tabla in ("rol", "rol_permiso", "usuario", "medio_pago", "motivo_no_compra"):

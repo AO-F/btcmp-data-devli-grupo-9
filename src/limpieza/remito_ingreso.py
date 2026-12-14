@@ -7,7 +7,7 @@ Limpieza de remitos de ingreso.
 - Valida las fechas y los números de remito.
 """
 
-from src.db import leer
+from db import leer
 
 
 COLUMNAS = [
