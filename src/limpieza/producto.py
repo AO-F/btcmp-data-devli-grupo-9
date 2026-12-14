@@ -8,9 +8,9 @@ Limpieza de producto.
 - Clasifica los diez productos que no tenían familia.
 """
 
-from src.db import leer
-from src.limpieza.familia_producto import MAPA_FAMILIAS
-from src.limpieza.marca import MAPA_MARCAS
+from db import leer
+from limpieza.familia_producto import MAPA_FAMILIAS
+from limpieza.marca import MAPA_MARCAS
 import pandas as pd
 import re
 import unicodedata

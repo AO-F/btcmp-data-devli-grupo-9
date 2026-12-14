@@ -18,6 +18,7 @@ Se puede correr de nuevo: primero borra lo que esta sección cargó en limpio y 
 Al final imprime cuántas filas tocó cada regla, para completar "Filas afectadas".
 """
 
+import argparse
 import sys
 from collections import Counter
 from pathlib import Path
@@ -27,7 +28,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from db import conectar, copy_df, leer, leer_por_bloques  # noqa: E402
+from db import conectar, copy_df, ejecutar, leer, leer_por_bloques  # noqa: E402
 from utils import descartes, parse_fecha, parse_monto  # noqa: E402
 
 TABLAS = ["autorizacion_bonificacion", "autorizacion_crediticia", "pedido_detalle",
@@ -73,13 +74,14 @@ def descartar(df, tabla, motivo, id_col="id"):
         anotar(tabla, f"descartado: {motivo}", len(df))
 
 
-def vaciar():
+def vaciar(forzar=False):
     """Vacía lo que esta sección cargó antes, para poder correr de nuevo desde cero.
 
     Usa TRUNCATE y no DELETE: borrar fila por fila obliga a Postgres a revisar, por cada fila,
     las tablas que la referencian, y con cientos de miles de visitas tarda horas.
     TRUNCATE exige vaciar también las tablas de otros grupos que apuntan a estas
-    (comprobante, rechazo, devolucion...). Solo se hace si esas tablas están vacías.
+    (comprobante, rechazo, devolucion...). Solo se hace si esas tablas están vacías,
+    salvo con `forzar=True`.
     """
     otras = leer("""select distinct cl.relname as tabla
                     from pg_constraint co
@@ -89,9 +91,9 @@ def vaciar():
                     where co.contype = 'f' and n.nspname = 'limpio'
                       and ref.relname = any(%(t)s) and not cl.relname = any(%(t)s)""", {"t": TABLAS}).tabla
     con_filas = [t for t in otras if leer(f"select exists (select 1 from limpio.{t}) as hay").hay[0]]
-    if con_filas:
+    if con_filas and not forzar:
         raise SystemExit(f"No se puede rehacer Preventa y pedidos sola: {', '.join(con_filas)} ya tienen datos "
-                         "y apuntan a estas tablas. Correr la limpieza completa desde cero.")
+                         "y apuntan a estas tablas. Pasar --forzar o correr run_limpieza.py.")
     with conectar() as con:
         con.execute(f"truncate {', '.join('limpio.' + t for t in TABLAS)} cascade")
         con.execute("delete from auditoria.descartes where tabla = any(%s)", (TABLAS,))
@@ -192,7 +194,7 @@ def limpiar_pedido(clientes_validos, cliente_pedido, fuente_cliente):
     if copia.any():
         copy_df(pd.DataFrame({"entidad": "pedido", "id_viejo": p.id[copia], "id_bueno": original[copia]}),
                 "mapa_duplicados", schema="auditoria")
-    descartar(p[copia], t, "pedido duplicado (copia); ver auditoria.mapa_duplicados")
+    anotar(t, "pedido duplicado (copia) -> auditoria.mapa_duplicados", copia.sum())
     p = p[~copia].copy()
 
     # 2. Cliente: propio, de la visita o del comprobante.
@@ -332,8 +334,10 @@ def renglones_anulados():
 def limpiar_pedido_detalle():
     t = "pedido_detalle"
     pedidos = ids("pedido")
-    descartados = set(leer("select registro_id::bigint as id from auditoria.descartes "
-                           "where tabla = 'pedido'").id)
+    descartados = set(leer(
+        "select registro_id::bigint as id from auditoria.descartes where tabla = 'pedido' "
+        "union select id_viejo as id from auditoria.mapa_duplicados where entidad = 'pedido'"
+    ).id)
     productos = ids("producto")
     m_prod = mapa("producto")
     comodin = leer("select id from limpio.producto where upper(btrim(descripcion)) = 'DESCONOCIDO'")
@@ -475,11 +479,20 @@ def limpiar_autorizacion_bonificacion():
 
 # --------------------------------------------------------------------------- todo junto
 
-def limpiar():
+def _ajustar_identidades():
+    for tabla in TABLAS:
+        ejecutar(
+            f"select setval(pg_get_serial_sequence('limpio.{tabla}', 'id'), "
+            f"coalesce((select max(id) from limpio.{tabla}), 1), "
+            f"(select count(*) > 0 from limpio.{tabla}))"
+        )
+
+
+def limpiar(forzar=False):
     exigir_cargadas("vendedor", "cliente", "usuario", "motivo_no_compra", "producto",
                     "bonificacion", "carga")
     conteo.clear()
-    vaciar()
+    vaciar(forzar=forzar)
     clientes_validos = ids("cliente")
     m_cli = mapa("cliente")
     cliente_pedido, fuente_cliente = clientes_de_pedidos(clientes_validos, m_cli)
@@ -496,6 +509,8 @@ def limpiar():
         print(f"  {nombre}...", flush=True)
         funcion(*args)
 
+    _ajustar_identidades()
+
     print("\nFilas por regla (para 'Filas afectadas' en docs/decisiones_limpieza.md):")
     for (tabla, regla), n in conteo.items():
         print(f"  {tabla:26} {regla:70} {format(n, ',').replace(',', '.'):>10}")
@@ -503,4 +518,7 @@ def limpiar():
 
 
 if __name__ == "__main__":
-    limpiar()
+    parser = argparse.ArgumentParser(description="Limpieza de Preventa y pedidos")
+    parser.add_argument("--forzar", action="store_true", help="Vaciar aunque haya tablas hijas con datos")
+    args = parser.parse_args()
+    limpiar(forzar=args.forzar)

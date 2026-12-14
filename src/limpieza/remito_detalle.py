@@ -6,8 +6,8 @@ Limpieza de detalles de remito.
 - Valida remitos, productos y cantidades.
 """
 
-from src.db import leer
-from src.limpieza.producto import MAPA_PRODUCTOS
+from db import leer
+from limpieza.producto import MAPA_PRODUCTOS
 
 
 COLUMNAS = [

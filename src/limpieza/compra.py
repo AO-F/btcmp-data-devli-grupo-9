@@ -7,7 +7,7 @@ Limpieza de compras.
 - Valida la coherencia entre el importe total y sus detalles.
 """
 
-from src.db import leer
+from db import leer
 
 
 COLUMNAS = [

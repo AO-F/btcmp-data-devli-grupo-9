@@ -7,7 +7,8 @@ Tablas, en orden de carga (padres antes que hijas, como en el DDL):
 
 Reglas de nivel 1 (las decisiones y sus motivos van en docs/decisiones_limpieza.md):
 
-- cliente de prueba (codigo '0'): se descarta y queda en `auditoria.descartes`.
+- clientes de prueba (ids 4231, 4232 y 4233 / codigo '0'): se descartan y quedan en
+  `auditoria.descartes`.
 - clientes copia (codigo de 7 digitos = codigo original + 900.000): se conserva el original
   y el mapa copia -> original queda en `auditoria.mapa_duplicados` (entidad 'cliente').
   Ese mapa lo usan las tablas de otros bloques que apuntan a cliente (pedido, visita, ...).
@@ -54,6 +55,7 @@ TABLAS = [
 ]
 
 CODIGO_PRUEBA = "0"
+IDS_CLIENTE_PRUEBA = {4231, 4232, 4233}
 DESPLAZAMIENTO_COPIA = 900_000
 
 # Clave en minusculas y sin espacios en los extremos -> valor que acepta el CHECK de limpio
@@ -168,13 +170,19 @@ def limpiar_cliente(vendedores, resumen):
     resumen["cliente: filas en sucio"] = len(cli)
     codigo = cli["codigo"].astype("string").str.strip()
 
-    # 1. Registro de prueba -> descartes
-    es_prueba = codigo == CODIGO_PRUEBA
+    # 1. Registros de prueba (ids 4231, 4232, 4233 / codigo '0') -> descartes
+    es_copia_raw = codigo.str.fullmatch(r"\d{7}").fillna(False).astype(bool)
+    es_prueba = (codigo == CODIGO_PRUEBA) | cli["id"].isin(IDS_CLIENTE_PRUEBA)
+    codigos_prueba = set(codigo[es_prueba & ~es_copia_raw].dropna().tolist())
+    if codigos_prueba and es_copia_raw.any():
+        cod_orig_copia = (codigo[es_copia_raw].astype("int64") - DESPLAZAMIENTO_COPIA).astype(str)
+        es_prueba.loc[cod_orig_copia[cod_orig_copia.isin(codigos_prueba)].index] = True
+
     copy_df(
-        descartes(cli[es_prueba], "cliente", "registro de prueba (codigo 0)"),
+        descartes(cli[es_prueba], "cliente", "cliente de prueba"),
         "descartes", schema="auditoria",
     )
-    resumen["cliente: descartados (registro de prueba)"] = int(es_prueba.sum())
+    resumen["cliente: descartados (clientes de prueba)"] = int(es_prueba.sum())
     cli, codigo = cli[~es_prueba], codigo[~es_prueba]
 
     # 2. Copias: codigo de 7 digitos = codigo del original + 900.000

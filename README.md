@@ -64,23 +64,12 @@ btcmp-data-devli-grupo-9/
 │   ├── transaccional/      # ddl_limpio.sql, ddl_sucio.sql y distribudata.dbml
 │   └── dw/                 # Scripts SQL del Modelo Estrella (dimensiones y hechos) + IPC INDEC
 ├── src/
-│   ├── db.py               # Conexión centralizada a RDS y carga rápida por COPY
+│   ├── db.py               # Conexión centralizada a RDS, COPY y simulacro transaccional
 │   ├── utils.py            # Parsers de fechas, montos y normalización de texto
 │   ├── perfilado.py        # Diagnóstico de datos sucios -> reportes/perfilado.md
-│   ├── limpieza/           # Módulos de limpieza de las 12 tablas asignadas
-│   │   ├── familia_producto.py
-│   │   ├── marca.py
-│   │   ├── producto.py
-│   │   ├── bonificacion.py
-│   │   ├── deposito.py
-│   │   ├── compra.py
-│   │   ├── compra_detalle.py
-│   │   ├── remito_ingreso.py
-│   │   ├── remito_detalle.py
-│   │   ├── pago_proveedor.py
-│   │   ├── proveedor.py
-│   │   └── precio_producto.py
-│   ├── run_limpieza.py     # Orquestador completo de limpieza (sucio -> limpio)
+│   ├── limpieza/           # Módulos por bloque (47 tablas): maestros_comerciales, productos_compras
+│   │                       #   (+ 12 submódulos), logistica, preventa_pedidos y financiero
+│   ├── run_limpieza.py     # Orquestador completo de limpieza (sucio -> limpio, soporta --dry-run)
 │   ├── controles.py        # Conciliación y control de calidad -> reportes/controles.md
 │   └── build_dw.py         # Construcción del Modelo Estrella (limpio -> dw)
 ├── scripts/

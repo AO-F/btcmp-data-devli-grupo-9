@@ -5,7 +5,7 @@ Unifica marcas duplicadas por diferencias de mayúsculas,
 conservando el ID canónico aprobado.
 """
 
-from src.db import leer
+from db import leer
 import pandas as pd
 import re
 import unicodedata

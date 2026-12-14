@@ -7,8 +7,8 @@ Limpieza de precios de productos.
 - Valida precios, fechas y unicidad de las claves.
 """
 
-from src.db import leer
-from src.limpieza.producto import MAPA_PRODUCTOS
+from db import leer
+from limpieza.producto import MAPA_PRODUCTOS
 
 
 COLUMNAS = [

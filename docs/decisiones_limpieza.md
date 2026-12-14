@@ -4,8 +4,8 @@
 
 | Tabla | Columna / Regla | Nivel | Problema detectado | Decisión aplicada | Filas afectadas / Destino |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| **Bloque 1 — Maestros comerciales y de sistema** *(ver `src/limpieza/maestros_comerciales.py` y [`notas_limpieza_maestros_comerciales.md`](notas_limpieza_maestros_comerciales.md))* | | | | | |
-| `cliente` | registro de prueba (`codigo = '0'`) | 1 | 1 registro de prueba (id `4.233`, nombre `TEST`, sin zona/vendedor/lista, 13 pedidos, 0 comprobantes). *(Nota: coordinar con Preventa y pedidos por ids `4.231` y `4.232`)* | Descartar y registrar en `auditoria.descartes` ("registro de prueba (codigo 0)") | 1 descartado *(confirmar al correr en RDS)* |
+| **Bloque 1 — Maestros comerciales y de sistema** *(ver `src/limpieza/maestros_comerciales.py`)* | | | | | |
+| `cliente` | clientes de prueba (`4231`, `4232`, `4233`) | 1 | 3 clientes de prueba (`4.231` "CLIENTE PRUEBA", `4.232` "PRUEBA NO USAR SISTEMAS" y `4.233` `codigo = '0'`), asociados a los 35 pedidos `T…` | Descartar los 3 y registrar en `auditoria.descartes` ("cliente de prueba") | 3 descartados *(confirmar al correr en RDS)* |
 | `cliente` | copias duplicadas (`codigo` + 900.000) | 1 | 85 clientes copia (ids `4.234`–`4.318`, código de 7 dígitos = código original + `900.000`, igual dirección y ruido de espacios/acentos en razón social) | Conservar original (6 dígitos) y mapear copia → original en `auditoria.mapa_duplicados` (`entidad = 'cliente'`) | 85 copias mapeadas *(confirmar al correr en RDS)* |
 | `cliente` | pares homónimos (`KIOSCO GARAGE` y `GARCÍA GUSTAVO`) | 1 | 2 pares de 6 dígitos con igual razón social y dirección (`1446`/`1529` y `1886`/`1887`), pero distinto nombre comercial, teléfono, coordenadas y fecha de alta | Revisado: son clientes distintos; **no se fusionan** y pasan tal cual | 4 sin cambios |
 | `cliente` | `condicion_venta` | 1 | 127 filas fuera del CHECK (`CONTADO`, `Contado`, `efectivo`, `Cta. Cte.`, `cuenta corriente`, `CTA CTE`) | Normalizar a `contado` (`efectivo` incluido) y `cuenta_corriente` | hasta 127 normalizadas *(descontando copias; confirmar al correr en RDS)* |
@@ -16,7 +16,7 @@
 | **Bloque 2 — Productos y compras** *(ver `src/limpieza/familia_producto.py`, `producto.py`, etc.)* | | | | | |
 | `familia_producto` | `descripcion`, equivalencias y familias nulas en productos | 1 | 4 familias duplicadas por diferencias de denominación; 10 productos sin familia asignada | Conservar IDs canónicos 8, 13, 14 y 32; unificar 29→32, 30→14, 31→13 y 33→8. Clasificar los 10 productos según las decisiones aprobadas. | 4 familias unificadas; 10 productos clasificados; 33 familias originales → 29 canónicas. Equivalencias destinadas a `auditoria.mapa_duplicados`. |
 | `marca` | `descripcion` y equivalencias por normalización | 1 | 1 duplicado: ID 111 (`Marolio`) coincide con ID 64 (`MAROLIO`) al normalizar mayúsculas | Conservar ID 64 y unificar 111→64. Registrar la equivalencia en `auditoria.mapa_duplicados`. | 114 marcas originales → 113 canónicas. Transformación validada en Python; carga en `limpio` pendiente. |
-| `producto` | `peso_kg`, `unidades_por_bulto`, familias nulas y duplicados | 1 | 10 pesos negativos, 4 unidades por bulto en cero, 10 familias nulas y 6 pares duplicados | Convertir pesos negativos a positivos; reconstruir unidades desde las descripciones; asignar las familias aprobadas y unificar los seis pares conservando los IDs canónicos. | 10 pesos corregidos, 4 unidades reconstruidas, 10 productos clasificados y 6 equivalencias; 996 productos originales → 990 canónicos. Carga pendiente. |
+| `producto` | `peso_kg`, `unidades_por_bulto`, familias nulas, duplicados y comodín `DESCONOCIDO` | 1 | 10 pesos negativos, 4 unidades por bulto en cero, 10 familias nulas, 6 pares duplicados y 1.521 líneas de `pedido_detalle` con `producto_id` inexistente | Convertir pesos a positivos; reconstruir unidades desde descripciones; asignar familias; unificar 6 pares en `auditoria.mapa_duplicados`; crear producto comodín `DESCONOCIDO` (`id = 997`, `activo = false`, FKs en `NULL`) en `productos_compras.py` | 996 originales − 6 duplicados + 1 comodín → 991 en `limpio.producto` |
 | `bonificacion` | `producto_id`, `porcentaje_maximo`, `cantidad_minima`, `vigencia_desde`, `vigencia_hasta` | 2 | 238 nulos en `cantidad_minima` y 119 en `vigencia_hasta`, ambos campos opcionales. Sin porcentajes no positivos ni vigencias invertidas. | Conservar los valores opcionales nulos; validar porcentajes y vigencias; aplicar el mapa de equivalencias de productos. | 1.439 originales → 1.439 limpios; 0 remapeos de productos; 0 vigencias invertidas |
 | `deposito` | `id`, `descripcion`, `ubicacion`, `sucursal_id` | 1 | Sin anomalías; las dos sucursales referenciadas existen. | Conservar los registros, IDs, descripciones, ubicaciones y referencias originales. | 2 originales → 2 limpios; 2 sucursales válidas |
 | `compra` | `id`, `proveedor_id`, `fecha`, `numero_comprobante`, `importe_total` | 1 | Sin proveedores inexistentes, compras sin detalles ni detalles huérfanos. Los 5.173 importes coinciden con la suma de sus detalles. | Conservar todos los registros y valores originales; validar importes positivos y referencias. | 5.173 originales → 5.173 limpios; 0 correcciones; 0 diferencias de importes |
@@ -39,7 +39,7 @@
 | `pedido` | `importe_neto` que no cierra | 1 | En 1.160 pedidos el neto no es bruto − bonificación. El bruto y la bonificación coinciden con los renglones (bruto = suma de cantidad × precio en 1.105; bonificación en 1.118); el neto coincide con la suma de subtotales solo en 13. Ej.: pedido 1012 con neto igual al bruto, sin el descuento aplicado | Se recalcula neto = bruto − bonificación | 1.160 corregidos |
 | `pedido` | `importe_bonificacion` negativa | 1 | 4.084 `-0` y unos 45 de `-0,01` a `-0,07` | Valor absoluto (es ruido de formato) | 48 corregidos (los `-0` ya quedan en 0 al convertir) |
 | `pedido` | importes en 0 | — | 18 pedidos entregados con neto 0: 10 bonificados al 100 % y 8 todo en cero, coherentes con sus renglones. Vienen en grupos de ids seguidos | Se conservan: son entregas sin cargo | 18 sin cambios |
-| `pedido` | `numero` repetido | 1 | 244 pares con el mismo número, cliente, vendedor y fecha: pedidos cargados dos veces. La copia siempre tiene id ≥ 243.617 | Se conserva el original (id más chico), se descarta la copia y el par va a `auditoria.mapa_duplicados`. Sus renglones también se descartan | 244 descartados |
+| `pedido` | `numero` repetido | 1 | 244 pares con el mismo número, cliente, vendedor y fecha: pedidos cargados dos veces. La copia siempre tiene id ≥ 243.617 | Se conserva el original (id más chico) y el par va **únicamente** a `auditoria.mapa_duplicados` (`entidad = 'pedido'`) para no duplicar conteo con `descartes`. Sus renglones se descartan en `pedido_detalle` | 244 mapeados en `mapa_duplicados` |
 | `pedido` | `numero` con `T` | 1 | 35 pedidos con número `T…`: son todos los pedidos de 3 clientes de prueba | Se descartan ("pedido de prueba"), con sus renglones | 35 descartados |
 | `pedido` | `cliente_id` (huérfanos) | 1 | 244 pedidos con clientes inexistentes (ids 90.028–99.944) | Se recupera desde la visita (220; coincide con el pedido en el 99,3 % de los sanos) o desde el comprobante (24; 99,4 %) | 244 corregidos |
 | `pedido` | `vendedor_id` vacío | 1 | 732 pedidos sin vendedor (obligatorio) | Se recupera desde la visita (668; coincide en el 95 % de los sanos) o desde la cartera del cliente (64; 87 %) | 732 corregidos |
@@ -60,16 +60,14 @@
 | `autorizacion_crediticia` | `cliente_id` distinto al del pedido | 1 | 101 casos: 90 porque el pedido apunta a un cliente duplicado, 11 porque el pedido tiene cliente huérfano | Sin cambios. Después de aplicar el mapa de clientes y las recuperaciones de `pedido`, se controla que coincidan | 101 a controlar |
 | `autorizacion_crediticia` | `fecha_resolucion` anterior a la solicitud | 2 | 123 casos, de 10 a 22 h antes (lo normal: mediana 62 min, máximo 198) | Etapa 1: sin cambios. No rompe `limpio` ni se usa en KPIs | 123 sin cambios |
 | `autorizacion_bonificacion` | `pedido_detalle_id` | 1 | 19 autorizaciones de renglones cuyo pedido no existe | Se descartan con su renglón | 21 descartadas |
-| **Bloque 4 — Logística y stock** *(ver `src/limpieza_logistica_corregida.py`)* | | | | | |
-| `movimiento_stock` | `tipo` (1) | 1 | 15 variantes de escritura que no cumplen el CHECK: son mayúsculas de los 5 valores válidos (`carga`, `ingreso_compra`, `descarga`, `ajuste`, `devolucion`) | Pasar a minúscula y quitar espacios. Lo que no encaje va a `auditoria.descartes` | 13.397 con variante (perfilado). Descartes: 0 (tabla completa) |
-| `movimiento_stock` | `carga_id` (2) | 2 | 142.408 nulos (10,6 %) | Se mantiene nulo: son `ingreso_compra`, `ajuste` y `devolucion`, que no salen de una carga | 142.408. Sin anotar: el nulo es esperado |
-| `reparto` | `fecha` (3) | 2 | Fechas hasta 2026-01-01, posteriores al corte del DW (2025-12-31) | Se mantienen y se anotan. Quedan fuera de `dim_fecha` | 13 en `auditoria.anomalias` |
-| `descarga_detalle` | `cantidad_retornada` (4) | 2 | Retorno mayor a lo cargado para ese producto en esa carga | Se mantienen y se anotan. La cantidad cargada se suma por (descarga, producto) para no duplicar filas | 116 en `auditoria.anomalias` |
-| `carga` | `importe_total` (5) | 2 | Importe igual a 0 | Se mantienen y se anotan | 5 en `auditoria.anomalias` |
-| `devolucion` | `importe` (6) | 2 | Importe igual a 0 | Se mantienen y se anotan | 2 en `auditoria.anomalias` |
-| `reparto` | `vehiculo` (7) | 2 | "DEPOSITO (RETIRA CLIENTE)" no es un vehículo | Pasa a nulo y se anota | 560 en `auditoria.anomalias` |
-| `rechazo` | `motivo` (8) | 2 | 86 valores distintos que son 19 motivos con variantes de mayúsculas y espacios | Normalizar mayúsculas y un solo espacio. No se descarta ninguna fila | 1.271 filas cambian de forma. Sin anotar: es normalización, no error |
-| **Bloque 5 — Financiero: facturación, liquidaciones y cobranzas** *(ver `src/limpieza/financiero.py`)* | | | | | |
+| **Bloque 4 — Logística y stock** *(ver `src/limpieza/logistica.py`; `rechazo` y `devolucion` corren en `src/limpieza/financiero.py`)* | | | | | |
+| `movimiento_stock` | `tipo` y `producto_id` | 1 | 15 variantes de escritura que no cumplen el CHECK (mayúsculas de los 5 valores válidos) | Pasar a minúscula, quitar espacios y remapear `producto_id` con `mapa_duplicados`. Lo que quede fuera de catálogo va a `auditoria.descartes` | 13.397 con variante (perfilado); 0 descartes |
+| `movimiento_stock` | `carga_id` | 2 | 142.408 nulos (10,6 %) | Se mantiene nulo: son `ingreso_compra`, `ajuste` y `devolucion`, que no salen de una carga | 142.408 conservados |
+| `reparto` | `fecha` | 2 | Fechas hasta 2026-01-01, posteriores al corte del DW (2025-12-31) | Se mantienen en `limpio` para no perder viajes (quedan fuera de `dim_fecha`) | 13 conservadas |
+| `reparto` | `vehiculo` | 2 | `"DEPOSITO (RETIRA CLIENTE)"` no es un vehículo | Pasa a `NULL` | 560 pasadas a `NULL` |
+| `carga` | `importe_total` | 2 | Importe igual a 0 | Se mantienen en `limpio` | 5 conservadas |
+| `carga_detalle`, `descarga_detalle`, `stock` | `producto_id` (duplicados) | 1 | Posibles referencias a los 6 `producto_id` duplicados (`991`–`996`) y riesgo de choque de clave única al remapear | Remapear con `auditoria.mapa_duplicados` (`entidad = 'producto'`); si dos filas colisionan en clave única, sumar cantidades y auditar la fila absorbida en `auditoria.descartes` | *(Confirmar al correr en RDS)* |
+| **Bloque 5 — Financiero y post-entrega** *(ver `src/limpieza/financiero.py`)* | | | | | |
 | `comprobante` | `tipo` (CHECK) | 1 | 2.889 filas fuera del CHECK: `FCVTA` (2.366; 0 en devolución y 2.205 en imputación, mismo perfil que `FC`) y `DVVTA` (523; 0 en imputación, 398 en devolución y 463 en rechazo, mismo perfil que `NC`) | Normalizar `FCVTA` → `FC` y `DVVTA` → `NC` | 2.889 normalizadas; 0 descartes *(confirmar al correr en RDS)* |
 | `comprobante` | `fecha`, `fecha_vencimiento` (formato y año corrupto) | 1 | En texto con formatos mezclados (incl. `DDMMYYYY`). `fecha`: 122 filas fuera de 2024–2025 (`2014`, `2052`, `2205`, `2502`) y 1 fecha calendario inválida (`2205-02-29`, id `24.434`, cuyo `pedido` es `2024-02-29`). `fecha_vencimiento`: 1.145 fuera de 2024–2025 + 952 nulos originales | Parsear formatos. En `fecha` corrupta: reparar conservando `MM-DD` con el año de `limpio.pedido` (`fecha_entrega` / `fecha_hora::date`); si no tiene pedido válido, descartar. En `fecha_vencimiento` corrupta: igualar a `fecha` si es `contado`, o `NULL` si es `cuenta_corriente` | 122 `fecha` y 1.145 `fecha_vencimiento` a reparar *(confirmar al correr en RDS)* |
 | `comprobante` | `importe_total` (formato y basura) | 1 | En texto con 11 formas; 0 negativos, 20 ceros (válidos por `CHECK >= 0`) y 769 valores basura (`N/A`, `NULL`, `-`, vacío), 100 % con `pedido_id`. En `FC` sanas, 215.179/216.193 (99,53 %) coinciden al centavo con `pedido.importe_neto` | Parsear con `parse_monto()`. Reconstruir basura en `FC` desde `limpio.pedido.importe_neto` y en `NC` desde `sum(devolucion.importe)` (fallback `rechazo.importe_rechazado`). Irrecuperables → `auditoria.descartes` | 769 a reconstruir *(confirmar reconstruidos/descartados al correr en RDS)* |
@@ -82,6 +80,8 @@
 | `cobranza` | `fecha` (formato y año corrupto) | 1 | En texto con formatos mezclados; 88 filas fuera de 2024–2025 (`2014`, `2052`, `2205`, `2502`, incl. `2052-02-29` = `2024-02-29`) conservando `MM-DD` real | Parsear formatos y reparar el año corrupto usando el año de `limpio.liquidacion.fecha` (fallback `limpio.comprobante.fecha`, ajustando salto dic→ene) | 88 reparadas *(confirmar al correr en RDS)* |
 | `cobranza` | duplicados silenciosos (sin `UNIQUE`) | 1 | De 1.534 grupos con mismo `(comprobante_id, cliente_id, importe_imputado)`: 848 son **cuotas parciales legítimas** en fechas distintas (suman exacto el comprobante) y ~421 son **duplicados reales** que exceden el comprobante con misma fecha, liquidación, importe y medio de pago (IDs altos `225.834+`) | Tras parsear y remapear, deduplicar por `(cliente_id, liquidacion_id, fecha, importe, medio_pago_id, comprobante_id)` conservando la más sana / `id` mínimo; registrar en `auditoria.mapa_duplicados` (`entidad = 'cobranza'`). Conserva intactas las cuotas legítimas | ~421 duplicados mapeados *(confirmar al correr en RDS)* |
 | `imputacion_cobranza` | `comprobante_id` huérfanos y colisiones de PK | 1 | 113 filas con `comprobante_id` entre `2.006.315` y `2.998.133` (`max(id)` real: `288.941`), más colisiones de PK `(cobranza_id, comprobante_id)` al remapear cobranzas/comprobantes duplicados | Remapear `cobranza_id` y `comprobante_id` con `auditoria.mapa_duplicados`; descartar huérfanos y colisiones en `auditoria.descartes` (`registro_id = cobranza_id:comprobante_id`) | 113 huérfanos + colisiones de duplicados *(confirmar al correr en RDS)* |
+| `rechazo` | `motivo`, `cliente_id`, `pedido_id` | 1 / 2 | 86 variantes de escritura en `motivo` (19 motivos reales) y FKs hacia `cliente` y `pedido` | Normalizar `motivo` (mayúsculas y un espacio); remapear `cliente_id` y `pedido_id` con `auditoria.mapa_duplicados` y descartar huérfanos irrecuperables | 1.271 `motivo` normalizados *(confirmar descartes/remapeos al correr en RDS)* |
+| `devolucion` | `comprobante_id`, `pedido_id`, `producto_id`, `importe = 0` | 1 / 2 | FKs hacia `pedido`, `comprobante` y `producto` deduplicados; 2 filas con `importe = 0` | Remapear las 3 FKs con `auditoria.mapa_duplicados`; conservar las 2 con `importe = 0` (válidas por `CHECK >= 0`); descartar si ambas referencias (`pedido_id` y `comprobante_id`) quedan inválidas | *(Confirmar al correr en RDS)* |
 
 > Las filas afectadas de Preventa y pedidos salen de `src/limpieza/preventa_pedidos.py`, corrido sobre una copia local del dataset con los maestros cargados sin limpiar y un mapa de clientes de prueba. Todos los bloques confirman sus números finales al correr la limpieza completa integrada sobre la RDS.
 
@@ -126,39 +126,24 @@ Los números salen de consultas sobre `sucio`.
 | Los mismos | Saber qué pedidos descartamos | Descartamos 244 copias de pedidos duplicados y 35 pedidos de prueba. Hoy ningún comprobante, rechazo ni devolución apunta a ellos, pero conviene que lo controlen después de cargar |
 | Facturación y cobranza | Saber que usamos `comprobante.cliente_id` (desde `sucio`) | Recuperamos el cliente de 24 pedidos huérfanos desde su comprobante |
 
-### Orden de carga que nos afecta
+### Orden final de ejecución en `src/run_limpieza.py`
 
-1. Maestros comerciales y Productos (incluido el producto "DESCONOCIDO").
-2. `reparto` y `carga` (Logística).
-3. `visita` → `pedido` → `pedido_detalle` → `autorizacion_crediticia` y `autorizacion_bonificacion` (Preventa y pedidos).
-4. `liquidacion` → `liquidacion_detalle`, `gasto`, `comprobante` → `cobranza` → `imputacion_cobranza` (Financiero).
-5. `rechazo` y `devolucion` (Logística, usando `auditoria.mapa_duplicados` de `cliente`, `producto`, `pedido` y `comprobante`).
+1. `maestros_comerciales.py` (14 tablas).
+2. `productos_compras.py` (12 tablas, incluido el producto comodín `"DESCONOCIDO"` y `remito_ingreso`).
+3. `logistica.py` (7 tablas: `reparto`, `carga`, `carga_detalle`, `descarga`, `descarga_detalle`, `stock`, `movimiento_stock`).
+4. `preventa_pedidos.py` (6 tablas: `registro_gps`, `visita`, `pedido`, `pedido_detalle`, `autorizacion_crediticia`, `autorizacion_bonificacion`).
+5. `financiero.py` (8 tablas: `liquidacion`, `liquidacion_detalle`, `gasto`, `comprobante`, `cobranza`, `imputacion_cobranza`, `rechazo`, `devolucion`).
 
 ---
 
-## Detalle de las decisiones del bloque 4 (logística y stock)
+## Notas adicionales sobre Logística y stock
 
-Estas notas explican el porqué de cada decisión de la tabla. Las decisiones 1 a 8 son las que aplica `src/limpieza_logistica_corregida.py`.
+Estas observaciones explican los casos revisados en `src/limpieza/logistica.py` (y `rechazo`/`devolucion` en `src/limpieza/financiero.py`):
 
-**1. `movimiento_stock.tipo`.** El perfilado muestra 15 variantes del tipo de movimiento. Todas son mayúsculas de los 5 valores válidos (`carga`, `ingreso_compra`, `descarga`, `ajuste`, `devolucion`). El valor `transferencia` no aparece en los datos. La suma de las variantes que no están en minúscula da 13.397, igual al perfilado. Por eso alcanza con pasar a minúscula y quitar espacios. El script también reemplaza espacios y guiones por guion bajo, por protección. Lo que no encaje en el catálogo va a `auditoria.descartes` con el valor original.
-
-**2. `movimiento_stock.carga_id`.** Hay 142.408 nulos. Son movimientos que no salen de una carga (`ingreso_compra`, `ajuste`, `devolucion`). El nulo es el valor esperado, así que se mantiene y no se anota.
-
-**3. `reparto.fecha`.** La fecha máxima es 2026-01-01, posterior al corte del DW (2025-12-31). Las filas se mantienen para no perder viajes, pero quedan fuera de `dim_fecha`. Se anotan en `auditoria.anomalias`.
-
-**4. `descarga_detalle.cantidad_retornada`.** Cuando el retorno supera lo cargado para ese producto en esa carga, la fila se mantiene y se anota. Para comparar, la cantidad cargada se suma por (descarga, producto), así el cruce no duplica filas.
-
-**5. `carga.importe_total`.** Las cargas con importe 0 se mantienen y se anotan. No se asume que sean errores: pueden ser cargas sin pedidos facturados.
-
-**6. `devolucion.importe`.** Las devoluciones con importe 0 se mantienen y se anotan, por la misma razón que la decisión 5.
-
-**7. `reparto.vehiculo`.** El valor "DEPOSITO (RETIRA CLIENTE)" no identifica un vehículo, sino un retiro en depósito. Se pasa a nulo y se anota. Es la única variante de ese texto en el perfilado.
-
-**8. `rechazo.motivo`.** Es texto libre con variantes de escritura: 86 valores distintos que son 19 motivos. Por ejemplo, "NO LO QUIERE", "No Lo Quiere" y "NO  LO  QUIERE" son el mismo motivo. Se normaliza con mayúsculas y un solo espacio. No se descarta ninguna fila. Cambian de forma 1.271 filas. No se anota como anomalía, porque es normalización y no un error.
-
-**Revisión de tablas sin reglas de limpio:**
-- `carga_detalle`: sin duplicados por (carga, producto). Cantidades entre 1 y 7.680. Se copia sin cambios.
-- `descarga`: el estado es siempre "cerrada". Hay 14.297 descargas para 14.345 cargas, así que 48 cargas no tienen descarga. Se documenta.
-- `stock`: `cantidad_comprometida` vale 0 en todas las filas. Se documenta, no se limpia.
-
-**Cómo se verificó:** el script se corrió sobre una copia completa de las 9 tablas del bloque, en schemas de prueba. Los conteos de arriba salen de esa corrida. No se corrió sobre `limpio` real.
+- **`movimiento_stock.tipo`:** las 15 variantes del perfilado son mayúsculas de los 5 valores válidos (`carga`, `ingreso_compra`, `descarga`, `ajuste`, `devolucion`); `transferencia` no aparece en los datos.
+- **`movimiento_stock.carga_id`:** los 142.408 nulos corresponden a `ingreso_compra`, `ajuste` y `devolucion`, donde el nulo es esperado.
+- **`reparto.fecha`:** la fecha máxima `2026-01-01` supera el corte del DW (`2025-12-31`); se conserva en `limpio` y queda fuera de `dim_fecha`.
+- **`descarga_detalle.cantidad_retornada`:** 116 filas con retorno mayor a lo cargado por `(descarga, producto)` se conservan documentadas.
+- **`carga.importe_total` y `devolucion.importe` en 0:** 5 cargas y 2 devoluciones con importe `0` se conservan (cumplen el DDL y cuadran con `liquidacion`).
+- **`reparto.vehiculo`:** `"DEPOSITO (RETIRA CLIENTE)"` (560 filas) representa retiro en mostrador/depósito, por lo que pasa a `NULL`.
+- **`rechazo.motivo`:** 86 variantes de mayúsculas y espacios se normalizan en 19 motivos canónicos (1.271 filas cambian de forma).

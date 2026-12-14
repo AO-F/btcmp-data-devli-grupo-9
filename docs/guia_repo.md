@@ -65,11 +65,11 @@ git fetch origin && git show origin/main:docs/guia_repo.md
 
 | Archivo | Qué es | Cuándo se actualiza |
 | --- | --- | --- |
-| `db.py` | La única conexión a la base (lee el `.env`), lectura por bloques, escritura con `COPY` y `reiniciar_limpieza()`, que vacía `limpio` y `auditoria` | Si cambia cómo se conecta o se escribe |
-| `utils.py` | Herramientas de limpieza: montos y fechas en texto, normalización de texto, filas para `auditoria.descartes` | Cuando la limpieza necesita una herramienta común nueva |
+| `db.py` | La única conexión a la base (lee el `.env`), lectura por bloques, escritura con `COPY`, `reiniciar_limpieza()` y `simulacro_transaccional()` (transacción única con `ROLLBACK` para `--dry-run`) | Si cambia cómo se conecta o se escribe |
+| `utils.py` | Herramientas de limpieza: montos y fechas en texto (incl. `%d%m%Y`), normalización de texto, filas para `auditoria.descartes` | Cuando la limpieza necesita una herramienta común nueva |
 | `perfilado.py` | Ficha de cada columna de `sucio` y control contra las reglas de `limpio`. Escribe `reportes/perfilado.md` | Fase 6 |
-| `limpieza/` | Módulos de limpieza de las 12 tablas asignadas: `familia_producto.py`, `marca.py`, `producto.py`, `bonificacion.py`, `deposito.py`, `compra.py`, `compra_detalle.py`, `remito_ingreso.py`, `remito_detalle.py`, `pago_proveedor.py`, `proveedor.py` y `precio_producto.py` | Fase 7 |~
-| `run_limpieza.py` | *(Fase 7, todavía no existe)* Corre la limpieza completa en orden, desde cero | Fase 7 |
+| `limpieza/` | Módulos de limpieza de las 47 tablas por bloque: `maestros_comerciales.py`, `productos_compras.py` (y sus 12 submódulos: `familia_producto.py`, `marca.py`, `proveedor.py`, `producto.py`, `precio_producto.py`, `bonificacion.py`, `deposito.py`, `compra.py`, `compra_detalle.py`, `remito_ingreso.py`, `remito_detalle.py`, `pago_proveedor.py`), `logistica.py`, `preventa_pedidos.py` y `financiero.py` | Fase 7 |
+| `run_limpieza.py` | Orquestador completo de limpieza (`sucio` → `limpio`): ejecuta los 5 bloques en orden topológico y concilia las 47 tablas (soporta `--dry-run`) | Fase 7 |
 | `controles.py` | *(Fase 8, todavía no existe)* Controles de calidad y conciliación. Escribe `reportes/controles.md` | Fase 8 |
 | `build_dw.py` | *(Fase 9, todavía no existe)* Corre los `.sql` de `sql/dw/` en orden | Fase 9 |
 
