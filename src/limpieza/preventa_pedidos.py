@@ -176,9 +176,54 @@ def limpiar_visita(clientes_validos, m_cli, cliente_pedido):
     anotar(t, "cargadas", len(v))
 
 
-def _cambiar_anio(fechas, anios):
-    return pd.Series([f.replace(year=int(a)) if pd.notna(f) and pd.notna(a) else f
-                      for f, a in zip(fechas, anios)], index=fechas.index)
+def _reparar_anio_texto(textos, fe_ref, entrega_es_posterior=True):
+    """Reemplaza años corruptos (2014, 2052, 2205, 2502) en el texto original usando el año
+    de la otra fecha del pedido, antes de volver a parsear (evita que pandas convierta 2502
+    o 2205-02-29 a NaT por overflow de nanosegundos o año no bisiesto).
+    """
+    import re
+
+    reparados = []
+    for txt, ref in zip(textos, fe_ref):
+        if pd.isna(txt) or pd.isna(ref):
+            reparados.append(txt)
+            continue
+        s = str(txt).strip()
+        mes = None
+        m1 = re.match(r"^\d{4}([-/])(\d{2})(.*)$", s)
+        m2 = re.match(r"^(\d{2})([-/])(\d{2})([-/])\d{4}(.*)$", s)
+        m3 = re.match(r"^(?:2014|2052|2205|2502)(\d{2})(\d{2})(.*)$", s)
+        m4 = re.match(r"^(\d{2})(\d{2})(?:2014|2052|2205|2502)(.*)$", s)
+        if m1:
+            mes = int(m1.group(2))
+        elif m2:
+            mes = int(m2.group(3))
+        elif m3:
+            mes = int(m3.group(1))
+        elif m4:
+            mes = int(m4.group(2))
+
+        if mes is None:
+            reparados.append(txt)
+            continue
+
+        anio = int(ref.year)
+        if entrega_es_posterior and mes == 12 and ref.month == 1:
+            anio -= 1
+        elif not entrega_es_posterior and ref.month == 12 and mes == 1:
+            anio += 1
+
+        if m1:
+            reparados.append(f"{anio:04d}{m1.group(1)}{m1.group(2)}{m1.group(3)}")
+        elif m2:
+            reparados.append(
+                f"{m2.group(1)}{m2.group(2)}{m2.group(3)}{m2.group(4)}{anio:04d}{m2.group(5)}"
+            )
+        elif m3:
+            reparados.append(f"{anio:04d}{m3.group(1)}{m3.group(2)}{m3.group(3)}")
+        else:
+            reparados.append(f"{m4.group(1)}{m4.group(2)}{anio:04d}{m4.group(3)}")
+    return parse_fecha(pd.Series(reparados, index=textos.index))
 
 
 def limpiar_pedido(clientes_validos, cliente_pedido, fuente_cliente):
@@ -236,13 +281,32 @@ def limpiar_pedido(clientes_validos, cliente_pedido, fuente_cliente):
     p["vendedor_atribuido_id"] = valido_o_nulo(p.vendedor_atribuido_id, vendedores, t,
                                                "vendedor atribuido inexistente -> vacío")
 
-    # 5. Fechas: día/mes/año; el año mal escrito se toma de la entrega.
+    # 5. Fechas: día/mes/año; el año mal escrito (incl. 2502 y 2205-02-29) se toma de la entrega.
     fh, fe = parse_fecha(p.fecha_hora), parse_fecha(p.fecha_entrega)
-    mal_anio = fh.notna() & ~fh.dt.year.isin([2024, 2025, 2026]) & fe.notna()
-    anio = fe.dt.year - ((fh.dt.month == 12) & (fe.dt.month == 1)).astype(int)
-    fh = fh.where(~mal_anio, _cambiar_anio(fh, anio))
-    anotar(t, "fecha_hora con año mal escrito -> año de la entrega", mal_anio.sum())
-    sin_fecha = fh.isna()
+    fe_ok = fe.notna() & fe.dt.year.isin([2024, 2025, 2026])
+    fh_mala = fh.isna() | ~fh.dt.year.isin([2024, 2025, 2026])
+    candidata_fh = mal_anio = fh_mala & fe_ok
+    if candidata_fh.any():
+        reparada = _reparar_anio_texto(
+            p.loc[candidata_fh, "fecha_hora"], fe.loc[candidata_fh], entrega_es_posterior=True
+        )
+        ok_rep = reparada.notna() & reparada.dt.year.isin([2024, 2025, 2026])
+        fh.loc[candidata_fh] = fh.loc[candidata_fh].where(~ok_rep, reparada)
+        anotar(t, "fecha_hora con año mal escrito -> año de la entrega", int(ok_rep.sum()))
+
+    # Reparar también fecha_entrega si tenía año corrupto y fecha_hora es válida
+    fh_ok = fh.notna() & fh.dt.year.isin([2024, 2025, 2026])
+    fe_mala = (fe.isna() & p.fecha_entrega.notna()) | (fe.notna() & ~fe.dt.year.isin([2024, 2025, 2026]))
+    candidata_fe = fe_mala & fh_ok
+    if candidata_fe.any():
+        rep_fe = _reparar_anio_texto(
+            p.loc[candidata_fe, "fecha_entrega"], fh.loc[candidata_fe], entrega_es_posterior=False
+        )
+        ok_fe = rep_fe.notna() & rep_fe.dt.year.isin([2024, 2025, 2026])
+        fe.loc[candidata_fe] = fe.loc[candidata_fe].where(~ok_fe, rep_fe)
+        anotar(t, "fecha_entrega con año mal escrito -> año del pedido", int(ok_fe.sum()))
+
+    sin_fecha = fh.isna() | ~fh.dt.year.isin([2024, 2025, 2026])
     descartar(p[sin_fecha], t, "fecha_hora ilegible")
     p, fh, fe = p[~sin_fecha].copy(), fh[~sin_fecha], fe[~sin_fecha]
     p["fecha_hora"], p["fecha_entrega"] = fh, fe.dt.date
@@ -314,11 +378,12 @@ def renglones_anulados():
                               columnas="id, pedido_id, producto_id, cantidad, subtotal"):
         q, s = parse_monto(b.cantidad), parse_monto(b.subtotal)
         m = ((q < 0) & (s < 0)).fillna(False)
-        negativos.append(b[m].assign(q=q[m]))   # q[m] y no q: asignar q entero a un bloque vacío lo llena de filas
-    neg = pd.concat(negativos)
+        if m.any():
+            negativos.append(b[m].assign(q=q[m]))
+    if not negativos:
+        return set()
+    neg = pd.concat(negativos, ignore_index=True)
     anulados = set(neg.id)
-    if neg.empty:
-        return anulados
     cand = leer("select id, pedido_id, producto_id, cantidad from sucio.pedido_detalle "
                 "where pedido_id = any(%(ids)s) order by id", {"ids": neg.pedido_id.unique().tolist()})
     cand["q"] = parse_monto(cand.cantidad)

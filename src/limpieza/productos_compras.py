@@ -131,24 +131,22 @@ def _agregar_producto_desconocido(df_prod, max_id_origen):
     para reasignar los renglones de `pedido_detalle` con `producto_id` huérfano.
     """
     nuevo_id = int(max_id_origen) + 1
-    comodin = pd.DataFrame([
-        {
-            "id": nuevo_id,
-            "codigo": "DESCONOCIDO",
-            "descripcion": "DESCONOCIDO",
-            "familia_id": pd.NA,
-            "marca_id": pd.NA,
-            "proveedor_id": pd.NA,
-            "costo": None,
-            "peso_kg": None,
-            "unidades_por_bulto": 1,
-            "bultos_por_pallet": pd.NA,
-            "activo": False,
-        }
-    ])
-    out = pd.concat([df_prod, comodin], ignore_index=True)
+    out = df_prod.copy()
     for col in ("id", "familia_id", "marca_id", "proveedor_id", "unidades_por_bulto", "bultos_por_pallet"):
         out[col] = out[col].astype("Int64")
+    out.loc[len(out)] = {
+        "id": nuevo_id,
+        "codigo": "DESCONOCIDO",
+        "descripcion": "DESCONOCIDO",
+        "familia_id": pd.NA,
+        "marca_id": pd.NA,
+        "proveedor_id": pd.NA,
+        "costo": float("nan"),
+        "peso_kg": float("nan"),
+        "unidades_por_bulto": 1,
+        "bultos_por_pallet": pd.NA,
+        "activo": False,
+    }
     return out, nuevo_id
 
 
