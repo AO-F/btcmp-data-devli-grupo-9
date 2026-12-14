@@ -423,27 +423,37 @@ def _formula(q, p, b):
     return q * p * (1 - b / 100)
 
 
-def renglones_anulados():
-    """Ids de los renglones anulados: cada renglón con cantidad y subtotal negativos, y el
-    renglón positivo del mismo producto, mismo pedido y misma cantidad que lo anula."""
+def renglones_anulados(m_prod):
+    """Ids de los renglones anulados: cada renglón con subtotal negativo (aunque cantidad venga
+    rota o su producto_id sea huérfano) y el renglón positivo del mismo pedido que lo anula."""
     negativos = []
     for b in leer_por_bloques("pedido_detalle", tamano=300_000,
                               columnas="id, pedido_id, producto_id, cantidad, subtotal"):
         q, s = parse_monto(b.cantidad), parse_monto(b.subtotal)
-        m = ((q < 0) & (s < 0)).fillna(False)
+        m = (s < 0).fillna(False)
         if m.any():
-            negativos.append(b[m].assign(q=q[m]))
+            negativos.append(b[m].assign(q=q[m], s=s[m]))
     if not negativos:
         return set()
     neg = pd.concat(negativos, ignore_index=True)
+    neg["prod"] = aplicar_mapa(neg.producto_id, m_prod)
     anulados = set(neg.id)
-    cand = leer("select id, pedido_id, producto_id, cantidad from sucio.pedido_detalle "
+    cand = leer("select id, pedido_id, producto_id, cantidad, subtotal from sucio.pedido_detalle "
                 "where pedido_id = any(%(ids)s) order by id", {"ids": neg.pedido_id.unique().tolist()})
     cand["q"] = parse_monto(cand.cantidad)
-    cand = cand[cand.q > 0]
+    cand["s"] = parse_monto(cand.subtotal)
+    cand["prod"] = aplicar_mapa(cand.producto_id, m_prod)
+    cand = cand[(cand.q > 0) | (cand.q.isna() & (cand.s > 0))]
     for _, r in neg.iterrows():
-        par = cand[(cand.pedido_id == r.pedido_id) & (cand.producto_id == r.producto_id)
-                   & (cand.q == -r.q) & ~cand.id.isin(anulados)]
+        en_ped = cand[(cand.pedido_id == r.pedido_id) & ~cand.id.isin(anulados)]
+        if pd.notna(r.q):
+            par = en_ped[(en_ped.prod == r.prod) & (en_ped.q == abs(r.q))]
+            if par.empty:
+                par = en_ped[(en_ped.q == abs(r.q)) & ((en_ped.s - abs(r.s)).abs() <= 0.05)]
+        else:
+            par = en_ped[(en_ped.prod == r.prod) & ((en_ped.s - abs(r.s)).abs() <= 0.05)]
+            if par.empty:
+                par = en_ped[(en_ped.s - abs(r.s)).abs() <= 0.05]
         if len(par):
             anulados.add(par.id.iloc[0])
     return anulados
@@ -466,7 +476,7 @@ def limpiar_pedido_detalle():
     upb = leer("select id, unidades_por_bulto from limpio.producto").set_index("id").unidades_por_bulto
     bonificaciones = ids("bonificacion")
 
-    anulados = renglones_anulados()
+    anulados = renglones_anulados(m_prod)
 
     for d in leer_por_bloques(t, tamano=200_000):
         # Renglones de pedidos que no están en limpio.
@@ -660,6 +670,14 @@ def limpiar_pedido_detalle():
                    SELECT 1 FROM sucio.autorizacion_bonificacion ab
                    WHERE ab.pedido_detalle_id = d.id
                ) AS tiene_aut,
+               EXISTS (
+                   SELECT 1
+                   FROM sucio.pedido_detalle sd
+                   JOIN auditoria.descartes ad
+                     ON ad.tabla = 'pedido_detalle' AND ad.registro_id = sd.id::text
+                   WHERE sd.pedido_id = pi.pedido_id
+                     AND ad.motivo = 'valores irrecuperables'
+               ) AS tiene_desc_irrec,
                pi.p_neto, pi.p_bruto, pi.sum_neto, pi.sum_bruto
         FROM limpio.pedido_detalle d
         JOIN ped_inf pi ON pi.pedido_id = d.pedido_id
@@ -674,6 +692,7 @@ def limpiar_pedido_detalle():
             p_bruto = float(grp["p_bruto"].iloc[0])
             cur_neto = float(grp["sum_neto"].iloc[0])
             cur_bruto = float(grp["sum_bruto"].iloc[0])
+            tiene_desc = bool(grp["tiene_desc_irrec"].iloc[0])
             filas = [dict(r._asdict()) for r in grp.itertuples(index=False)]
 
             # 2a. Renglón con cantidad x100 cuyo subtotal fue despejado (ambos quedaron x100)
@@ -683,10 +702,16 @@ def limpiar_pedido_detalle():
                     sub_100 = round(r["subtotal"] / 100.0, 2)
                     bru_100 = (q_val / 100.0) * r["precio_unitario"]
                     nuevo_neto = cur_neto - r["subtotal"] + sub_100
-                    if (
+                    cierra_exacto = (
                         abs(nuevo_neto - p_neto) <= max(1.0, 0.005 * p_neto)
                         and abs(nuevo_neto - p_neto) < abs(cur_neto - p_neto) - 1.0
-                    ):
+                    )
+                    cierra_con_descarte = (
+                        tiene_desc
+                        and nuevo_neto <= p_neto + 1.0
+                        and abs(nuevo_neto - p_neto) < 0.1 * abs(cur_neto - p_neto)
+                    )
+                    if cierra_exacto or cierra_con_descarte:
                         ids_x100.append(int(r["id"]))
                         cur_neto = nuevo_neto
                         cur_bruto = cur_bruto - (q_val * r["precio_unitario"]) + bru_100
@@ -732,9 +757,15 @@ def limpiar_pedido_detalle():
                         continue
                     bru_b = rb["cantidad"] * rb["precio_unitario"]
                     if rb["subtotal"] > 0:
-                        mejora = abs((cur_neto - rb["subtotal"]) - p_neto) < abs(cur_neto - p_neto) - 0.05
+                        mejora = (
+                            abs((cur_neto - rb["subtotal"]) - p_neto) < abs(cur_neto - p_neto) - 0.05
+                            or (tiene_desc and cur_neto > p_neto + 1.0)
+                        )
                     else:
-                        mejora = abs((cur_bruto - bru_b) - p_bruto) < abs(cur_bruto - p_bruto) - 0.05
+                        mejora = (
+                            abs((cur_bruto - bru_b) - p_bruto) < abs(cur_bruto - p_bruto) - 0.05
+                            or (tiene_desc and cur_bruto > p_bruto + 1.0)
+                        )
                     if mejora:
                         eliminados.add(rb["id"])
                         dups_extra.append((int(rb["id"]), int(ra["id"])))
