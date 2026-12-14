@@ -1,0 +1,343 @@
+// =====================================================================
+// Distribudata - PROPUESTA 2: Estrella Optimizada para Metabase (Etapa 1)
+// Pegar en https://dbdiagram.io
+// ★ PROPUESTA RECOMENDADA PARA ETAPA 1
+//
+// Filosofía:
+//   Equilibrio entre simplicidad operativa y experiencia real en Metabase.
+//   9 tablas en el schema `dw` (5 dimensiones conformadas + 4 hechos:
+//   3 transaccionales + 1 periodic snapshot mensual de cartera).
+//
+// Problemas concretos del documento de Juan que esta propuesta resuelve:
+//   1. Filtro global Sucursal y filtro Zona sin ambigüedad:
+//      `dim_territorio` (30 zonas -> 2 sucursales) se conecta directo a los
+//      4 hechos. Todos los gráficos de las 4 pestañas atan el filtro global
+//      Sucursal y el filtro Zona a la misma dimensión (cero choques entre
+//      sucursal del cliente vs sucursal del vendedor).
+//   2. Clientes perdidos (regla de 3 meses) SIN romper filtros de Metabase:
+//      `fact_cartera_mensual` (grano: 1 fila por mes x cliente, ~101.520 filas)
+//      precalcula `compro_ultimos_3m`, `es_cliente_perdido_3m` y `meses_sin_compra`.
+//      Al filtrar un solo mes en Metabase, el KPI sigue viendo los 3 meses previos
+//      y permite ajustar el umbral de 3 meses (Decisión #3) sin rehacer el ETL.
+//   3. % Clientes activos y Cobertura de cartera en una sola consulta:
+//      `fact_cartera_mensual` junta cartera activa, compras y visitas del mes
+//      con `vendedor_asignado_id`, evitando joins complejos entre dos hechos.
+//   4. Metabase rápido en EC2 (2 GB RAM) / RDS micro:
+//      `fact_pedidos` pre-agrega unidades y renglones; `fact_ventas_detalle`
+//      filtra Sucursal contra 30 filas de `dim_territorio` sin tocar `dim_cliente`.
+//
+// Trade-offs:
+//   (+) Resuelve los 32 KPIs y toda la matriz de filtros de Juan sin SQL retorcido.
+//   (+) Solo 2 tablas más que la Propuesta 1 (9 scripts SQL en sql/dw/).
+//   (-) `fact_cartera_mensual` es semi-aditiva en el tiempo: al filtrar varios meses,
+//       los conteos de clientes deben usar COUNT(DISTINCT cliente_id) o promedio mensual.
+// =====================================================================
+
+Project distribudata_dw_p2_metabase {
+  database_type: 'PostgreSQL'
+  Note: '''
+    Propuesta 2 — Estrella Híbrida Optimizada para Metabase (Recomendada · schema dw, PostgreSQL 18).
+    9 tablas: 5 dimensiones conformadas + 3 hechos transaccionales + 1 snapshot mensual (fact_cartera_mensual).
+    Garantiza que los 32 KPIs y todos los filtros de las 4 pestañas de Etapa 1 funcionen
+    con Field Filters nativos de Metabase sin romper ventanas móviles ni denominadores de cartera.
+  '''
+}
+
+// ---------------------------------------------------------------------
+// 1. DIMENSIONES CONFORMADAS (5 tablas — estrella pura, cero copo de nieve)
+// ---------------------------------------------------------------------
+
+Table dim_fecha {
+  fecha date [pk, note: 'Un día por fila: 2024-01-01 a 2025-12-31 (731 días). Excluye registros 2026-01-01.']
+  anio smallint [not null, note: '2024 | 2025']
+  trimestre smallint [not null, note: '1..4']
+  mes smallint [not null, note: '1..12']
+  anio_mes char(7) [not null, note: 'YYYY-MM. Unión con dw.ipc y agrupador mensual.']
+  primer_dia_mes date [not null, note: 'Día 1 del mes. Clave temporal de fact_cartera_mensual y eje fecha en Metabase.']
+  es_primer_dia_mes boolean [not null, note: 'true solo los días 01 (24 filas). Útil para filtrar meses cerrados.']
+  nombre_mes varchar(15) [not null, note: 'Enero..Diciembre (para Mapa de calor de Estacionalidad por familia).']
+  dia_semana smallint [not null, note: 'ISODOW: 1=lunes .. 7=domingo']
+  es_habil_comercial boolean [not null, note: 'true de lunes a sábado (ISODOW 1..6)']
+  ipc_indice numeric(10,4) [not null, note: 'IPC INDEC base dic-2023=100 (120.6 a 286.2).']
+  factor_a_dic2025 numeric(10,6) [not null, note: '286.2 / ipc_mes. Convierte montos nominales a pesos reales dic-2025.']
+  es_comparable_yoy boolean [not null, note: 'true en 2025 (permite Variación interanual 2025 vs 2024).']
+  tiene_ventana_3m_completa boolean [not null, note: 'true desde 2024-04-01 (3 meses previos completos para Clientes perdidos).']
+
+  indexes {
+    anio_mes [name: 'ix_p2_dim_fecha_anio_mes']
+    primer_dia_mes [name: 'ix_p2_dim_fecha_primer_dia_mes']
+    (anio, mes) [name: 'ix_p2_dim_fecha_anio_mes_num']
+  }
+
+  Note: 'Dimensión tiempo conformada para hechos diarios y mensuales (fact_cartera_mensual une en primer_dia_mes).'
+}
+
+Table dim_territorio {
+  zona_id integer [pk, note: 'Clave natural de limpio.zona (30 zonas: 17 Corrientes, 13 Resistencia/Barranqueras).']
+  zona_codigo varchar(20) [not null, unique, note: 'C01..C17, R01..R13']
+  zona varchar(100) [not null, note: 'Filtro Zona en pestañas Clientes y Vendedores (ej. CTES - CENTRO).']
+  localidad varchar(100) [not null, note: 'CORRIENTES | RESISTENCIA | BARRANQUERAS']
+  sucursal_id integer [not null, note: 'limpio.sucursal.id (2 sucursales).']
+  sucursal varchar(100) [not null, note: 'Filtro global Sucursal en las 4 pestañas (DISTRIBUDATA CORRIENTES | DISTRIBUDATA RESISTENCIA).']
+
+  indexes {
+    sucursal [name: 'ix_p2_dim_territorio_sucursal']
+    zona [name: 'ix_p2_dim_territorio_zona']
+  }
+
+  Note: 'Dimensión geográfica única. Evita duplicar la lógica del filtro global Sucursal y del filtro Zona entre cliente y vendedor.'
+}
+
+Table dim_cliente {
+  cliente_id integer [pk, note: 'Clave natural de limpio.cliente (4.230 clientes limpios).']
+  codigo varchar(20) [not null, unique]
+  razon_social varchar(200) [not null, note: 'Nombre visible en Top 20 clientes y tablas de detalle.']
+  condicion_fiscal varchar(30) [note: '4 categorías normalizadas.']
+  condicion_venta_habitual varchar(20) [not null, note: 'contado | cuenta_corriente']
+  lista_precios varchar(100) [note: 'Nullable en 42 clientes.']
+  zona_cliente varchar(100) [not null, note: 'Descriptivo para tablas Top 20 (para filtrar usar dim_territorio).']
+  sucursal_cliente varchar(100) [not null, note: 'Descriptivo para tablas Top 20 (para filtrar usar dim_territorio).']
+  vendedor_asignado_id integer [not null, note: 'limpio.cliente.vendedor_id (referencia informativa; FK formal va en fact_cartera_mensual).']
+  vendedor_asignado varchar(150) [not null, note: 'Nombre del vendedor habitual del cliente.']
+  activo boolean [not null, note: 'Estado actual de cartera en limpio.cliente (limitación: no existe historial de fecha de baja).']
+  fecha_alta date [note: 'Fecha de alta administrativa en ERP.']
+  fecha_primera_compra date [note: 'MIN(fecha) de pedido entregado en 2024-2025 (NULL si nunca compró).']
+  anio_mes_primera_compra char(7) [note: 'YYYY-MM de la primera compra entregada (nota: ene-2024 incluye base preexistente).']
+
+  indexes {
+    vendedor_asignado_id [name: 'ix_p2_dim_cliente_vendedor_asig']
+    activo [name: 'ix_p2_dim_cliente_activo']
+  }
+
+  Note: 'Perfil de cliente para Top 20, Pareto y segmentación comercial. No tiene FK a dim_territorio/dim_vendedor para preservar estrella pura.'
+}
+
+Table dim_producto {
+  producto_id integer [pk, note: 'Clave natural de limpio.producto (991 filas: 990 catálogo + id=997 DESCONOCIDO).']
+  codigo varchar(30) [not null, unique]
+  producto varchar(250) [not null, note: 'Descripción normalizada del producto (Top 20 productos).']
+  familia varchar(100) [not null, note: 'COALESCE(familia, DESCONOCIDO). Filtro Familia y eje de Estacionalidad.']
+  marca varchar(100) [not null, note: 'COALESCE(marca, DESCONOCIDO). Filtro Marca.']
+  proveedor varchar(200) [not null, note: 'COALESCE(proveedor, DESCONOCIDO). Filtro Proveedor y Participación por proveedor.']
+  unidades_por_bulto integer [not null]
+  peso_kg numeric(10,3)
+  es_comodin boolean [not null, note: 'true solo para id=997 DESCONOCIDO (0,09 % de venta rescatada de huérfanos).']
+  activo boolean [not null]
+
+  indexes {
+    familia [name: 'ix_p2_dim_producto_familia']
+    marca [name: 'ix_p2_dim_producto_marca']
+    proveedor [name: 'ix_p2_dim_producto_proveedor']
+  }
+
+  Note: 'Desnormaliza producto + familia_producto + marca + proveedor. Soporta todos los filtros de la pestaña Productos.'
+}
+
+Table dim_vendedor {
+  vendedor_id integer [pk, note: 'Clave natural de limpio.vendedor (33 vendedores: 32 activos, 1 inactivo).']
+  codigo varchar(20) [not null, unique]
+  vendedor varchar(150) [not null, note: 'Filtro Vendedor y eje de rankings/dispersión en Pestaña Vendedores.']
+  zona_habitual varchar(100) [not null, note: 'Informativo (los filtros territoriales usan dim_territorio).']
+  sucursal_habitual varchar(100) [not null]
+  porcentaje_comision numeric(5,2) [not null]
+  clientes_activos_asignados integer [not null, note: 'Precalculado desde limpio.cliente (activo = true) como referencia rápida de cartera.']
+  activo boolean [not null]
+
+  Note: 'Conformada para los 3 roles del negocio: vendedor atribuido (ventas), visitante (visitas) y asignado (fact_cartera_mensual).'
+}
+
+// ---------------------------------------------------------------------
+// 2. TABLAS DE HECHOS TRANSACCIONALES (3 tablas)
+// ---------------------------------------------------------------------
+
+Table fact_pedidos {
+  pedido_id bigint [pk, note: 'Grano: 1 pedido despachado (entregado o rechazado total; ~237k filas).']
+  fecha date [not null, ref: > dim_fecha.fecha, note: 'Decisión #2: fecha del pedido (pedido.fecha_hora::date).']
+  zona_id integer [not null, ref: > dim_territorio.zona_id, note: 'Zona del cliente (limpio.cliente.zona_id). Ancla el filtro global Sucursal y Zona.']
+  cliente_id integer [not null, ref: > dim_cliente.cliente_id]
+  vendedor_id integer [not null, ref: > dim_vendedor.vendedor_id, note: 'Decisión #6: vendedor atribuido COALESCE(vendedor_atribuido_id, vendedor_id).']
+
+  // Atributos degenerados (filtros propios de Ventas y desglose de Vendedores)
+  numero_pedido varchar(30) [not null]
+  origen varchar(20) [not null, note: 'preventa | whatsapp | telefono | oficina | sin_dato (filtro Origen en Ventas y Pedidos sin visita).']
+  condicion_venta varchar(20) [not null, note: 'contado | cuenta_corriente (filtro Condición de venta en Ventas).']
+  estado varchar(20) [not null, note: 'entregado | rechazado']
+  tipo_rechazo varchar(10) [not null, note: 'ninguno | parcial | total (desde limpio.rechazo, relación 1:0..1).']
+  motivo_rechazo varchar(200) [note: '19 motivos canónicos (NULL si no tuvo rechazo).']
+
+  // Banderas listas para filtros y agregaciones visuales en Metabase
+  es_entregado boolean [not null, note: 'true si estado = entregado (Pedidos entregados).']
+  es_sin_cargo boolean [not null, note: 'Decisión #4: true en los 18 pedidos entregados con importe_neto = 0.']
+  cuenta_para_drop_size boolean [not null, note: 'es_entregado AND NOT es_sin_cargo. Denominador de Drop size real.']
+  tuvo_visita boolean [not null, note: 'pedido.visita_id IS NOT NULL. Pedidos sin visita = NOT tuvo_visita.']
+  es_primera_compra_cliente boolean [not null, note: 'true únicamente en el primer pedido entregado histórico del cliente.']
+
+  // Métricas físicas y de surtido pre-agregadas desde pedido_detalle
+  cantidad_renglones integer [not null, note: 'Renglones del pedido. Permite Renglones por pedido (lines per call) sin leer 1,44M filas.']
+  cantidad_unidades numeric(14,3) [not null, note: 'Unidades de pedidos entregados (0 si rechazado total). KPI Unidades vendidas en Ventas.']
+
+  // Métricas monetarias (nominal y real en pesos dic-2025)
+  importe_bruto_nominal numeric(14,2) [not null]
+  importe_bonificacion_nominal numeric(14,2) [not null]
+  importe_despachado_nominal numeric(14,2) [not null, note: 'pedido.importe_neto de entregados + rechazados.']
+  importe_despachado_real numeric(14,2) [not null, note: 'Denominador de Tasa de rechazo (pesos dic-2025, consistente en rangos multi-mes).']
+  importe_rechazo_parcial_nominal numeric(14,2) [not null, note: 'Importe rechazado parcial en pedidos entregados (~2,2 % de la venta).']
+  importe_rechazo_total_nominal numeric(14,2) [not null, note: 'Importe de pedidos rechazados completos.']
+  importe_rechazado_nominal numeric(14,2) [not null, note: 'parcial + total']
+  importe_rechazado_real numeric(14,2) [not null, note: 'Numerador de Tasa de rechazo en pesos dic-2025.']
+  venta_neta_nominal numeric(14,2) [not null, note: 'Decisión #1: si entregado -> importe_neto - rechazo_parcial; si rechazado -> 0.']
+  venta_neta_real numeric(14,2) [not null, note: 'venta_neta_nominal * factor_a_dic2025. KPI principal de Ventas, Clientes y Vendedores.']
+
+  indexes {
+    fecha [name: 'ix_p2_fp_fecha']
+    zona_id [name: 'ix_p2_fp_zona']
+    cliente_id [name: 'ix_p2_fp_cliente']
+    vendedor_id [name: 'ix_p2_fp_vendedor']
+    (fecha, zona_id, es_entregado) [name: 'ix_p2_fp_fecha_zona_entregado']
+    (condicion_venta, origen) [name: 'ix_p2_fp_cond_origen']
+  }
+
+  Note: '''
+    Grano: 1 pedido despachado (entregado o rechazado total).
+    Alimenta: Pestaña Ventas (8/8 KPIs), Renglones por pedido (Productos),
+    Top 20 y Pareto multi-mes (Clientes), Venta/Dispersión/Sin visita (Vendedores).
+  '''
+}
+
+Table fact_ventas_detalle {
+  linea_id bigint [pk, note: 'Grano: 1 renglón de limpio.pedido_detalle de pedido entregado (~1,44M filas).']
+  pedido_id bigint [not null, note: 'Dimensión degenerada para auditar contra fact_pedidos.']
+  fecha date [not null, ref: > dim_fecha.fecha, note: 'Fecha del pedido (pedido.fecha_hora::date).']
+  zona_id integer [not null, ref: > dim_territorio.zona_id, note: 'Zona del cliente. Permite filtrar Sucursal directamente sin unir dim_cliente.']
+  cliente_id integer [not null, ref: > dim_cliente.cliente_id]
+  vendedor_id integer [not null, ref: > dim_vendedor.vendedor_id, note: 'Vendedor atribuido COALESCE(vendedor_atribuido_id, vendedor_id).']
+  producto_id integer [not null, ref: > dim_producto.producto_id]
+
+  // Atributo informativo
+  unidad_medida_origen varchar(10) [not null, note: 'unidad | bulto | pallet']
+
+  // Métricas de línea (no descuenta rechazos parciales; ~2 % por encima de fact_pedidos)
+  cantidad_unidades numeric(14,3) [not null, note: 'Normalizada a unidades (RN14). Top 20 productos por unidades.']
+  importe_bruto_nominal numeric(14,2) [not null]
+  importe_bonificacion_nominal numeric(14,2) [not null]
+  importe_neto_nominal numeric(14,2) [not null, note: 'pedido_detalle.subtotal']
+  importe_neto_real numeric(14,2) [not null, note: 'subtotal * factor_a_dic2025. Venta real de toda la pestaña Productos.']
+
+  indexes {
+    fecha [name: 'ix_p2_fvd_fecha']
+    zona_id [name: 'ix_p2_fvd_zona']
+    producto_id [name: 'ix_p2_fvd_producto']
+    (fecha, producto_id) [name: 'ix_p2_fvd_fecha_producto']
+    (fecha, zona_id) [name: 'ix_p2_fvd_fecha_zona']
+  }
+
+  Note: '''
+    Grano: 1 renglón de pedido entregado. Excluye cancelados, rechazados totales y en_carga.
+    Alimenta: Pestaña Productos (7/8 KPIs; Renglones por pedido sale más rápido de fact_pedidos).
+    Aclaración obligatoria en dashboard: no descuenta rechazos parciales (~2 % arriba de Ventas).
+  '''
+}
+
+Table fact_visitas {
+  visita_id bigint [pk, note: 'Grano: 1 visita comercial en 2024-2025 (~438k filas).']
+  fecha date [not null, ref: > dim_fecha.fecha, note: 'visita.fecha_hora::date']
+  zona_id integer [not null, ref: > dim_territorio.zona_id, note: 'Zona del cliente visitado (alinea el filtro Zona/Sucursal en Vendedores).']
+  vendedor_id integer [not null, ref: > dim_vendedor.vendedor_id, note: 'Decisión #6: vendedor que realizó la visita (visita.vendedor_id).']
+  cliente_id integer [not null, ref: > dim_cliente.cliente_id]
+
+  // Atributos degenerados y trazabilidad
+  resultado varchar(20) [not null, note: 'compra | no_compra']
+  motivo_no_compra varchar(100) [note: '9 motivos canónicos (NULL si resultado = compra). KPI Motivos de no compra.']
+  es_cliente_propio boolean [not null, note: 'visita.vendedor_id = cliente.vendedor_id. Distingue visitas propias de suplencias.']
+  es_madrugada boolean [not null, note: 'Hora < 08:00 (0,7 % de visitas; en Etapa 1 cuentan normal, útil para auditoría Etapa 2).']
+
+  // Banderas y métricas
+  genero_compra boolean [not null, note: 'resultado = compra. Numerador de Efectividad de visita (hit rate).']
+  duracion_seg integer [not null, note: 'Duración en segundos (>= 0).']
+  duracion_min numeric(8,2) [not null, note: 'ROUND(duracion_seg / 60.0, 2). KPI Duración promedio de visita.']
+
+  indexes {
+    fecha [name: 'ix_p2_fvis_fecha']
+    zona_id [name: 'ix_p2_fvis_zona']
+    vendedor_id [name: 'ix_p2_fvis_vendedor']
+    cliente_id [name: 'ix_p2_fvis_cliente']
+    (fecha, vendedor_id) [name: 'ix_p2_fvis_fecha_vendedor']
+  }
+
+  Note: '''
+    Grano: 1 visita comercial.
+    Alimenta: Pestaña Vendedores (Efectividad de visita, Visitas por día, Motivos de no compra,
+    Duración promedio de visita; y valida cobertura diaria).
+  '''
+}
+
+// ---------------------------------------------------------------------
+// 3. TABLA DE HECHOS SNAPSHOT MENSUAL (1 tabla — clave para Metabase)
+// ---------------------------------------------------------------------
+
+Table fact_cartera_mensual {
+  mes_fecha date [pk, ref: > dim_fecha.fecha, note: 'Primer día del mes (2024-01-01..2025-12-01; 24 meses). PK compuesta con cliente_id.']
+  cliente_id integer [pk, ref: > dim_cliente.cliente_id, note: 'Grano: 1 fila por mes x cliente (24 x 4.230 = 101.520 filas).']
+  zona_id integer [not null, ref: > dim_territorio.zona_id, note: 'Zona del cliente (filtro global Sucursal + filtro Zona).']
+  vendedor_asignado_id integer [not null, ref: > dim_vendedor.vendedor_id, note: 'cliente.vendedor_id. Denominador exacto de Cobertura de cartera por vendedor.']
+
+  // Estado de cartera y ciclo de vida del cliente (Pestaña Clientes)
+  es_activo_cartera boolean [not null, note: 'dim_cliente.activo. Denominador de % clientes activos y Cobertura de cartera.']
+  compro_en_mes boolean [not null, note: 'cantidad_pedidos_entregados > 0. KPI Clientes compradores.']
+  es_cliente_nuevo boolean [not null, note: 'true en el mes donde cae su primer pedido entregado histórico. KPI Clientes nuevos.']
+  compro_ultimos_3m boolean [not null, note: 'true si compró en al menos uno de los 3 meses previos (M-1, M-2 o M-3).']
+  es_cliente_perdido_3m boolean [not null, note: 'Decisión #3: compro_ultimos_3m AND NOT compro_en_mes. Funciona con filtro de 1 solo mes.']
+  meses_sin_compra smallint [note: 'Meses desde la última compra previa (NULL si nunca compró antes). Permite ajustar el umbral de 3 meses sin rehacer el DW.']
+
+  // Actividad de compras del cliente en el mes
+  cantidad_pedidos_entregados integer [not null, note: 'Base de Frecuencia de compra (SUM / clientes compradores).']
+  venta_neta_nominal numeric(14,2) [not null]
+  venta_neta_real numeric(14,2) [not null, note: 'Venta neta real mensual del cliente (Clientes por zona, Top 20, Pareto mensual).']
+
+  // Actividad de visitas y cobertura en el mes (Pestaña Vendedores)
+  fue_visitado_en_mes boolean [not null, note: 'true si tuvo al menos 1 visita (por cualquier vendedor) en el mes.']
+  fue_visitado_por_asignado boolean [not null, note: 'true si lo visitó su vendedor_asignado_id (evita >100 % en cobertura por suplencias).']
+  cantidad_visitas_mes integer [not null]
+  cantidad_visitas_compra_mes integer [not null]
+
+  indexes {
+    mes_fecha [name: 'ix_p2_fcm_mes']
+    zona_id [name: 'ix_p2_fcm_zona']
+    vendedor_asignado_id [name: 'ix_p2_fcm_vendedor_asig']
+    (mes_fecha, zona_id) [name: 'ix_p2_fcm_mes_zona']
+    (mes_fecha, vendedor_asignado_id) [name: 'ix_p2_fcm_mes_vendedor']
+  }
+
+  Note: '''
+    Periodic Snapshot Mensual (grano: mes x cliente; ~101.520 filas).
+    Alimenta con Field Filters nativos de Metabase:
+      - Pestaña Clientes: Clientes compradores, % clientes activos, Clientes nuevos,
+        Clientes perdidos (3 meses, sin romperse al filtrar 1 mes), Frecuencia de compra, Clientes por zona.
+      - Pestaña Vendedores: Cobertura de cartera (visitados / activos asignados).
+    Advertencia Kimball (semi-aditividad): los flags booleanos se suman dentro de un mes;
+    en rangos multi-mes usar COUNT(DISTINCT cliente_id) o promedio mensual según el KPI.
+  '''
+}
+
+// ---------------------------------------------------------------------
+// GRUPOS VISUALES (dbdiagram.io)
+// ---------------------------------------------------------------------
+
+TableGroup dimensiones {
+  dim_fecha
+  dim_territorio
+  dim_cliente
+  dim_producto
+  dim_vendedor
+}
+
+TableGroup hechos_transaccionales {
+  fact_pedidos
+  fact_ventas_detalle
+  fact_visitas
+}
+
+TableGroup hechos_snapshot {
+  fact_cartera_mensual
+}
+
