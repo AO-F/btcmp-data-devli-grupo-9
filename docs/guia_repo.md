@@ -70,7 +70,7 @@ git fetch origin && git show origin/main:docs/guia_repo.md
 | `perfilado.py` | Ficha de cada columna de `sucio` y control contra las reglas de `limpio`. Escribe `reportes/perfilado.md` | Fase 6 |
 | `limpieza/` | Módulos de limpieza de las 47 tablas por bloque: `maestros_comerciales.py`, `productos_compras.py` (y sus 12 submódulos: `familia_producto.py`, `marca.py`, `proveedor.py`, `producto.py`, `precio_producto.py`, `bonificacion.py`, `deposito.py`, `compra.py`, `compra_detalle.py`, `remito_ingreso.py`, `remito_detalle.py`, `pago_proveedor.py`), `logistica.py`, `preventa_pedidos.py` y `financiero.py` | Fase 7 |
 | `run_limpieza.py` | Orquestador completo de limpieza (`sucio` → `limpio`): ejecuta los 5 bloques en orden topológico y concilia las 47 tablas (soporta `--dry-run`) | Fase 7 |
-| `controles.py` | *(Fase 8, todavía no existe)* Controles de calidad y conciliación. Escribe `reportes/controles.md` | Fase 8 |
+| `controles.py` | Controles de calidad y conciliación (`sucio` vs `limpio` + `auditoria`). Escribe `reportes/controles.md` | Fase 8 |
 | `build_dw.py` | *(Fase 9, todavía no existe)* Corre los `.sql` de `sql/dw/` en orden | Fase 9 |
 
 ### `scripts/` — Bash

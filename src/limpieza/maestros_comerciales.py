@@ -72,6 +72,7 @@ CONDICION_VENTA = {
 CONDICION_FISCAL = {
     "CONSUMIDOR FINAL": "CONSUMIDOR FINAL",
     "CF": "CONSUMIDOR FINAL",
+    "C F": "CONSUMIDOR FINAL",
     "CONS FINAL": "CONSUMIDOR FINAL",
     "C FINAL": "CONSUMIDOR FINAL",
     "RESP MONOTRIBUTO": "RESP. MONOTRIBUTO",
@@ -79,14 +80,18 @@ CONDICION_FISCAL = {
     "MONOTRIBUTO": "RESP. MONOTRIBUTO",
     "MONOTRIBUTISTA": "RESP. MONOTRIBUTO",
     "MT": "RESP. MONOTRIBUTO",
+    "M T": "RESP. MONOTRIBUTO",
     "RM": "RESP. MONOTRIBUTO",
+    "R M": "RESP. MONOTRIBUTO",
     "RESP INSCRIPTO": "RESP. INSCRIPTO",
     "RESPONSABLE INSCRIPTO": "RESP. INSCRIPTO",
     "IVA RESPONSABLE INSCRIPTO": "RESP. INSCRIPTO",
     "RI": "RESP. INSCRIPTO",
+    "R I": "RESP. INSCRIPTO",
     "NO CATEGORIZADO": "NO CATEGORIZADO",
     "SIN CATEGORIZAR": "NO CATEGORIZADO",
     "NC": "NO CATEGORIZADO",
+    "N C": "NO CATEGORIZADO",
     "EXENTO": "EXENTO",
     "IVA EXENTO": "EXENTO",
 }
@@ -97,12 +102,21 @@ def _reparar_mojibake_serie(serie):
         if pd.isna(val):
             return pd.NA
         s = str(val)
-        if "Ã" in s:
-            try:
-                s = s.encode("latin1").decode("utf-8")
-            except (UnicodeEncodeError, UnicodeDecodeError):
-                pass
-        return s.replace("Ã‘", "Ñ").replace("Ã±", "ñ")
+        if "Ã" in s or "ã" in s:
+            s = (
+                s.replace("Ã‘", "Ñ")
+                .replace("Ã±", "ñ")
+                .replace("ã‘", "ñ")
+                .replace("ã±", "ñ")
+            )
+            for enc in ("cp1252", "latin1"):
+                if "Ã" not in s and "ã" not in s:
+                    break
+                try:
+                    s = s.encode(enc).decode("utf-8")
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    pass
+        return s
 
     return serie.map(_fix).astype("string")
 
@@ -401,10 +415,18 @@ def limpiar_cliente(vendedores, zonas, resumen):
         (cli["telefono"].fillna("") != tel_antes.fillna("")).sum()
     )
 
-    # 12. Coordenadas: (0,0) -> NULL; lat/lon invertidas -> intercambiar; lat > 0 -> signo negativo
+    # 12. Coordenadas: (0,0) -> NULL; signo positivo -> hemisferio sur/oeste; lat/lon invertidas -> intercambiar
     en_cero = (cli["latitud"] == 0) & (cli["longitud"] == 0)
     cli.loc[en_cero, ["latitud", "longitud"]] = float("nan")
     resumen["cliente: coordenadas (0, 0) -> NULL"] = int(en_cero.sum())
+
+    lat_positiva = cli["latitud"].notna() & (cli["latitud"] > 0)
+    cli.loc[lat_positiva, "latitud"] = -cli.loc[lat_positiva, "latitud"]
+    lon_positiva = cli["longitud"].notna() & (cli["longitud"] > 0)
+    cli.loc[lon_positiva, "longitud"] = -cli.loc[lon_positiva, "longitud"]
+    resumen["cliente: latitud positiva corregida a hemisferio sur"] = int(
+        (lat_positiva | lon_positiva).sum()
+    )
 
     invertidas = cli["latitud"].notna() & (cli["latitud"] < -40) & (cli["longitud"] > -40)
     if invertidas.any():
@@ -412,10 +434,6 @@ def limpiar_cliente(vendedores, zonas, resumen):
         cli.loc[invertidas, "latitud"] = cli.loc[invertidas, "longitud"]
         cli.loc[invertidas, "longitud"] = lat_tmp
     resumen["cliente: coordenadas lat/lon invertidas corregidas"] = int(invertidas.sum())
-
-    lat_positiva = cli["latitud"].notna() & (cli["latitud"] > 0)
-    cli.loc[lat_positiva, "latitud"] = -cli.loc[lat_positiva, "latitud"]
-    resumen["cliente: latitud positiva corregida a hemisferio sur"] = int(lat_positiva.sum())
 
     resumen["cliente: filas cargadas"] = copy_df(cli, "cliente")
     return set(cli["id"].astype(int)), mapa

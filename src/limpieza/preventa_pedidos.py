@@ -635,6 +635,140 @@ def limpiar_pedido_detalle():
             copy_df(df_mapa_det, "mapa_duplicados", schema="auditoria")
             anotar(t, "renglón duplicado -> auditoria.mapa_duplicados", len(a_borrar))
 
+    # Segunda pasada solo sobre pedidos donde el detalle todavía supera la cabecera (> $1):
+    # cubre colisiones de 2 errores en la misma fila (x100 + subtotal despejado, o copia duplicada
+    # que además cayó en DESCONOCIDO o difiere en centavos por redondeo al despejar la fórmula).
+    inflados = leer("""
+        WITH ped_inf AS (
+            SELECT p.id AS pedido_id,
+                   p.importe_neto::float8 AS p_neto,
+                   p.importe_bruto::float8 AS p_bruto,
+                   sum(d.subtotal)::float8 AS sum_neto,
+                   sum(d.cantidad * d.precio_unitario)::float8 AS sum_bruto
+            FROM limpio.pedido p
+            JOIN limpio.pedido_detalle d ON d.pedido_id = p.id
+            GROUP BY p.id, p.importe_neto, p.importe_bruto
+            HAVING sum(d.subtotal) - p.importe_neto > 1.0
+                OR sum(d.cantidad * d.precio_unitario) - p.importe_bruto > 1.0
+        )
+        SELECT d.id, d.pedido_id, d.producto_id, d.unidad_medida,
+               d.cantidad::float8 AS cantidad,
+               d.cantidad_unidades::float8 AS cantidad_unidades,
+               d.precio_unitario::float8 AS precio_unitario,
+               d.subtotal::float8 AS subtotal,
+               EXISTS (
+                   SELECT 1 FROM sucio.autorizacion_bonificacion ab
+                   WHERE ab.pedido_detalle_id = d.id
+               ) AS tiene_aut,
+               pi.p_neto, pi.p_bruto, pi.sum_neto, pi.sum_bruto
+        FROM limpio.pedido_detalle d
+        JOIN ped_inf pi ON pi.pedido_id = d.pedido_id
+        ORDER BY d.pedido_id, d.id ASC
+    """)
+
+    if not inflados.empty:
+        ids_x100 = []
+        dups_extra = []
+        for _, grp in inflados.groupby("pedido_id", sort=False):
+            p_neto = float(grp["p_neto"].iloc[0])
+            p_bruto = float(grp["p_bruto"].iloc[0])
+            cur_neto = float(grp["sum_neto"].iloc[0])
+            cur_bruto = float(grp["sum_bruto"].iloc[0])
+            filas = [dict(r._asdict()) for r in grp.itertuples(index=False)]
+
+            # 2a. Renglón con cantidad x100 cuyo subtotal fue despejado (ambos quedaron x100)
+            for r in filas:
+                q_val = r["cantidad"]
+                if q_val >= 100 and abs(q_val / 100.0 - round(q_val / 100.0)) < 1e-6:
+                    sub_100 = round(r["subtotal"] / 100.0, 2)
+                    bru_100 = (q_val / 100.0) * r["precio_unitario"]
+                    nuevo_neto = cur_neto - r["subtotal"] + sub_100
+                    if (
+                        abs(nuevo_neto - p_neto) <= max(1.0, 0.005 * p_neto)
+                        and abs(nuevo_neto - p_neto) < abs(cur_neto - p_neto) - 1.0
+                    ):
+                        ids_x100.append(int(r["id"]))
+                        cur_neto = nuevo_neto
+                        cur_bruto = cur_bruto - (q_val * r["precio_unitario"]) + bru_100
+                        r["cantidad"] = q_val / 100.0
+                        r["subtotal"] = sub_100
+
+            # 2b. Renglones mellizos con diferencia de redondeo o par (producto_real, DESCONOCIDO)
+            vivos = sorted(
+                filas,
+                key=lambda r: (
+                    r["producto_id"] == desconocido,
+                    not bool(r["tiene_aut"]),
+                    r["cantidad"],
+                    r["id"],
+                ),
+            )
+            eliminados = set()
+            for idx_b in range(len(vivos) - 1, -1, -1):
+                rb = vivos[idx_b]
+                if rb["id"] in eliminados:
+                    continue
+                for idx_a in range(idx_b):
+                    ra = vivos[idx_a]
+                    if ra["id"] in eliminados or ra["unidad_medida"] != rb["unidad_medida"]:
+                        continue
+                    mismo_prod = (
+                        ra["producto_id"] == rb["producto_id"]
+                        or ra["producto_id"] == desconocido
+                        or rb["producto_id"] == desconocido
+                    )
+                    if not mismo_prod:
+                        continue
+                    qa, qb = ra["cantidad"], rb["cantidad"]
+                    misma_q = (
+                        abs(qa - qb) <= 0.02
+                        or abs(qa - 100.0 * qb) <= 0.02
+                        or abs(100.0 * qa - qb) <= 0.02
+                    )
+                    if not misma_q:
+                        continue
+                    tol_sub = max(0.10, 0.002 * max(ra["subtotal"], rb["subtotal"]))
+                    if abs(ra["subtotal"] - rb["subtotal"]) > tol_sub:
+                        continue
+                    bru_b = rb["cantidad"] * rb["precio_unitario"]
+                    if rb["subtotal"] > 0:
+                        mejora = abs((cur_neto - rb["subtotal"]) - p_neto) < abs(cur_neto - p_neto) - 0.05
+                    else:
+                        mejora = abs((cur_bruto - bru_b) - p_bruto) < abs(cur_bruto - p_bruto) - 0.05
+                    if mejora:
+                        eliminados.add(rb["id"])
+                        dups_extra.append((int(rb["id"]), int(ra["id"])))
+                        cur_neto -= rb["subtotal"]
+                        cur_bruto -= bru_b
+                        break
+
+        if ids_x100:
+            ejecutar(
+                """
+                UPDATE limpio.pedido_detalle
+                SET cantidad = round((cantidad / 100)::numeric, 3),
+                    cantidad_unidades = round((cantidad_unidades / 100)::numeric, 3),
+                    subtotal = round((subtotal / 100)::numeric, 2)
+                WHERE id = any(%(ids)s)
+                """,
+                {"ids": ids_x100},
+            )
+            anotar(t, "cantidad x100 -> dividida por 100", len(ids_x100))
+
+        if dups_extra:
+            ejecutar(
+                "delete from limpio.pedido_detalle where id = any(%(ids)s)",
+                {"ids": [v for v, _ in dups_extra]},
+            )
+            copy_df(
+                pd.DataFrame(
+                    [{"entidad": "pedido_detalle", "id_viejo": v, "id_bueno": b} for v, b in dups_extra]
+                ),
+                "mapa_duplicados",
+                schema="auditoria",
+            )
+            anotar(t, "renglón duplicado -> auditoria.mapa_duplicados", len(dups_extra))
+
     n_det_final = int(leer("select count(*) as n from limpio.pedido_detalle").n[0])
     anotar(t, "cargadas", n_det_final)
 
