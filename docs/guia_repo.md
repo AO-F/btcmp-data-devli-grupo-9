@@ -61,7 +61,7 @@ git fetch origin && git show origin/main:docs/guia_repo.md
 | `dw/ipc_indec_2024_2025.csv` | IPC mensual del INDEC 2024–2025, para llevar los montos a pesos de diciembre de 2025 | No se toca; lo carga `src/build_dw.py` en `dw.ipc` |
 | `dw/propuestas_esquema/02_estrella_optimizada_metabase.dbml` | Diagrama DER del Modelo Estrella elegido (5 dimensiones + 4 hechos) para dbdiagram.io | Si cambia la estructura del schema `dw` |
 | `dw/00_ipc.sql` .. `13_fact_cartera_mensual.sql` | Un archivo SQL por tabla del `dw` (`ipc`, `dim_fecha`, `dim_territorio`, `dim_cliente`, `dim_producto`, `dim_vendedor`, `fact_ventas_detalle`, `fact_pedidos`, `fact_visitas`, `fact_cartera_mensual`), con PKs, 17 FKs e índices | Fase 9, si cambia una regla del modelo estrella |
-| `dashboard/{ventas,productos,clientes,vendedores}/` | Las 43 consultas SQL parametrizadas para Metabase (con Field Filters `[[AND {{...}}]]`) y el archivo `decisiones.md` de cada pestaña | Fase 10, al ajustar consultas o criterios del dashboard |
+| `dashboard/{ventas,productos,clientes,vendedores}/` | Las 44 consultas SQL parametrizadas para Metabase (con Field Filters `[[AND {{...}}]]`) y el archivo `decisiones.md` de cada pestaña | Fase 10, al ajustar consultas o criterios del dashboard |
 
 ### `src/` — Python
 
