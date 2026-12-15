@@ -31,8 +31,8 @@ SELECT
     proveedor,
     venta_real,
     ROUND(
-        100.0 * venta_real / NULLIF(SUM(venta_real) OVER (), 0),
-        2
+        venta_real / NULLIF(SUM(venta_real) OVER (), 0),
+        4
     ) AS participacion_porcentual
 FROM ventas_proveedor
 ORDER BY venta_real DESC;

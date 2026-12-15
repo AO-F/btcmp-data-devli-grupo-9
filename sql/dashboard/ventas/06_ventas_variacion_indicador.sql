@@ -1,6 +1,10 @@
 -- KPI: 06 · Variación mensual e interanual de la venta real
 -- Pregunta de negocio: ¿Crece el negocio contra el mes anterior y contra el mismo mes del año pasado?
 -- Visualización: Indicador con flecha (una tarjeta para mensual, otra para interanual).
+-- Ojo con el filtro Período: LAG compara contra las filas que quedan después de filtrar.
+--   La variación interanual necesita los 12 meses anteriores dentro del período elegido (si se filtra
+--   solo 2025, sale vacía); la mensual necesita el mes anterior. Para la tarjeta interanual, no conectar
+--   el filtro Período y mirar el último mes con datos.
 -- Filtros de Metabase (Field Filter -> columna):
 --   periodo    -> dw.fact_pedidos.fecha   (la consulta calcula el mes elegido y sus comparables)
 --   sucursal   -> dw.dim_territorio.sucursal
@@ -10,17 +14,17 @@
 
 WITH mensual AS (
   SELECT
-    d.primer_dia_mes AS mes,
-    SUM(fp.venta_neta_real) AS venta_real
-  FROM dw.fact_pedidos fp
-  JOIN dw.dim_fecha d      ON d.fecha = fp.fecha
-  JOIN dw.dim_territorio t ON t.zona_id = fp.zona_id
+    dim_fecha.primer_dia_mes AS mes,
+    SUM(fact_pedidos.venta_neta_real) AS venta_real
+  FROM dw.fact_pedidos
+  JOIN dw.dim_fecha      ON dim_fecha.fecha = fact_pedidos.fecha
+  JOIN dw.dim_territorio ON dim_territorio.zona_id = fact_pedidos.zona_id
   WHERE 1 = 1
     [[AND {{periodo}}]]
     [[AND {{sucursal}}]]
     [[AND {{condicion}}]]
     [[AND {{origen}}]]
-  GROUP BY d.primer_dia_mes
+  GROUP BY dim_fecha.primer_dia_mes
 ),
 con_comparables AS (
   SELECT

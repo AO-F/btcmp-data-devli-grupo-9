@@ -10,10 +10,10 @@
 -- Por eso el filtro de familia o producto NO se conecta acá (ver tabla de filtros del dashboard).
 
 SELECT
-  SUM(fp.venta_neta_real) / NULLIF(COUNT(*), 0) AS drop_size_real
-FROM dw.fact_pedidos fp
-JOIN dw.dim_territorio t ON t.zona_id = fp.zona_id
-WHERE fp.cuenta_para_drop_size
+  SUM(fact_pedidos.venta_neta_real) / NULLIF(COUNT(*), 0) AS drop_size_real
+FROM dw.fact_pedidos
+JOIN dw.dim_territorio ON dim_territorio.zona_id = fact_pedidos.zona_id
+WHERE fact_pedidos.cuenta_para_drop_size
   [[AND {{periodo}}]]
   [[AND {{sucursal}}]]
   [[AND {{condicion}}]]

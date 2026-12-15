@@ -9,9 +9,9 @@
 -- Regla: cuenta pedidos entregados. Los pedidos sin cargo cuentan acá (decisión 4).
 
 SELECT COUNT(*) AS pedidos_entregados
-FROM dw.fact_pedidos fp
-JOIN dw.dim_territorio t ON t.zona_id = fp.zona_id
-WHERE fp.es_entregado
+FROM dw.fact_pedidos
+JOIN dw.dim_territorio ON dim_territorio.zona_id = fact_pedidos.zona_id
+WHERE fact_pedidos.es_entregado
   [[AND {{periodo}}]]
   [[AND {{sucursal}}]]
   [[AND {{condicion}}]]

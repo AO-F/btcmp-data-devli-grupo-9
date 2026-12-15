@@ -56,8 +56,8 @@ SELECT
     venta_actual,
     venta_anterior,
     ROUND(
-        100.0 * (venta_actual - venta_anterior)
+        (venta_actual - venta_anterior)
         / NULLIF(venta_anterior, 0),
-        2
+        4
     ) AS variacion_porcentual
 FROM ventas;
