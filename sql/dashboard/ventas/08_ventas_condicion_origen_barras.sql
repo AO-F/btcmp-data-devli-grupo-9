@@ -9,16 +9,16 @@
 -- Origen normalizado a preventa | whatsapp | telefono | oficina | sin_dato.
 
 SELECT
-  d.primer_dia_mes  AS mes,
-  fp.condicion_venta,
-  fp.origen,
-  SUM(fp.venta_neta_real) AS venta_neta_real
-FROM dw.fact_pedidos fp
-JOIN dw.dim_fecha d      ON d.fecha = fp.fecha
-JOIN dw.dim_territorio t ON t.zona_id = fp.zona_id
+  dim_fecha.primer_dia_mes  AS mes,
+  fact_pedidos.condicion_venta,
+  fact_pedidos.origen,
+  SUM(fact_pedidos.venta_neta_real) AS venta_neta_real
+FROM dw.fact_pedidos
+JOIN dw.dim_fecha      ON dim_fecha.fecha = fact_pedidos.fecha
+JOIN dw.dim_territorio ON dim_territorio.zona_id = fact_pedidos.zona_id
 WHERE 1 = 1
   [[AND {{periodo}}]]
   [[AND {{sucursal}}]]
-GROUP BY d.primer_dia_mes, fp.condicion_venta, fp.origen
-ORDER BY d.primer_dia_mes, fp.condicion_venta, fp.origen
+GROUP BY dim_fecha.primer_dia_mes, fact_pedidos.condicion_venta, fact_pedidos.origen
+ORDER BY dim_fecha.primer_dia_mes, fact_pedidos.condicion_venta, fact_pedidos.origen
 ;

@@ -1,10 +1,9 @@
 -- KPI 2: % de clientes activos (pestaña Clientes, principal)
 -- Pregunta: ¿qué parte de la cartera compra de verdad cada mes?
 -- Fórmula (documento de KPIs): clientes compradores / clientes activos en la cartera.
---   - Activo = marca `activo` de la cartera (dim_cliente.activo, copiada en es_activo_cartera).
---     Es el estado de hoy: no hay historial de bajas, así que el denominador es igual todos los meses.
---   - El numerador cuenta todos los compradores, como dice la fórmula. Si un cliente marcado inactivo
---     compró, suma arriba y no abajo.
+--   - Activo en el mes (es_activo_cartera, decisión 2): ya dado de alta y, además, activo hoy o con
+--     compra o visita en ese mes o en los 3 anteriores. La base no guarda historial de bajas: esta
+--     regla lo aproxima, y evita que un cliente hoy inactivo que compró sume arriba y no abajo.
 -- Fuente: dw.fact_cartera_mensual (grano: mes x cliente), dw.dim_territorio.
 --
 -- Visualización en Metabase:

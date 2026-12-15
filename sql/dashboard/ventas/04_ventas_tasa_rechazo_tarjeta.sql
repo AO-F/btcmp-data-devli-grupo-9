@@ -9,9 +9,9 @@
 -- Fórmula: importe rechazado real (parcial + total) / importe despachado real (entregados + rechazados).
 
 SELECT
-  SUM(fp.importe_rechazado_real)  / NULLIF(SUM(fp.importe_despachado_real), 0) AS tasa_rechazo
-FROM dw.fact_pedidos fp
-JOIN dw.dim_territorio t ON t.zona_id = fp.zona_id
+  SUM(fact_pedidos.importe_rechazado_real)  / NULLIF(SUM(fact_pedidos.importe_despachado_real), 0) AS tasa_rechazo
+FROM dw.fact_pedidos
+JOIN dw.dim_territorio ON dim_territorio.zona_id = fact_pedidos.zona_id
 WHERE 1 = 1
   [[AND {{periodo}}]]
   [[AND {{sucursal}}]]

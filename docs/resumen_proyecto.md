@@ -33,5 +33,6 @@
 - **Orquestación y validación (`src/build_dw.py`):** reconstruye `dw` de punta a punta de forma idempotente (con soporte `--dry-run` sobre `simulacro_transaccional()`), re-otorga `SELECT` a `metabase_ro`, ejecuta `ANALYZE`, verifica 10 invariantes de integridad/conciliación y prueba contra PostgreSQL las 43 consultas SQL de `sql/dashboard/`.
 
 ## 4. Publicación de Metabase y Diseño del Dashboard
+- **Consultas del dashboard (`sql/dashboard/<pestaña>/`):** 43 consultas en 4 pestañas (Ventas, Productos, Clientes, Vendedores), una por pieza, con convenciones comunes: tablas sin alias (los field filters de Metabase escriben el nombre completo de la tabla y Postgres rechaza esa referencia si la tabla tiene alias), porcentajes de 0 a 1 y filtros opcionales `[[and {{filtro}}]]`. Las 43 se probaron con todos sus filtros aplicados, no solo sin filtros.
 - *(Completar al cerrar Fase 10)*
 

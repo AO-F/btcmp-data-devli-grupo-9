@@ -8,9 +8,9 @@
 --   origen     -> dw.fact_pedidos.origen
 -- Regla: venta = entregados menos rechazos parciales; rechazados totales dan 0 (decisión 1).
 
-SELECT SUM(fp.venta_neta_real) AS venta_neta_real
-FROM dw.fact_pedidos fp
-JOIN dw.dim_territorio t ON t.zona_id = fp.zona_id
+SELECT SUM(fact_pedidos.venta_neta_real) AS venta_neta_real
+FROM dw.fact_pedidos
+JOIN dw.dim_territorio ON dim_territorio.zona_id = fact_pedidos.zona_id
 WHERE 1 = 1
   [[AND {{periodo}}]]
   [[AND {{sucursal}}]]

@@ -8,7 +8,8 @@ Filtros Metabase:
 - Familia: dw.dim_producto.familia
 - Marca: dw.dim_producto.marca
 - Proveedor: dw.dim_producto.proveedor
-Nota: La venta por detalle no descuenta rechazos parciales.
+Nota: La venta por detalle ya descuenta los rechazos parciales (prorrateados por renglón en el dw),
+así que cuadra con la pestaña Ventas.
 */
 SELECT
     COALESCE(SUM(dw.fact_ventas_detalle.importe_neto_real), 0) AS venta_real
