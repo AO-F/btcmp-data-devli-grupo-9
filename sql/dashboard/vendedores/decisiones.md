@@ -12,6 +12,7 @@ Decisiones tomadas al armar las consultas de esta carpeta, sobre el modelo de la
 | 5 | Ticket promedio (drop size) | Venta neta real sobre pedidos entregados, **sin contar los pedidos sin cargo** (decisión 4). | `04` |
 | 6 | Pedidos sin visita | Solo pedidos entregados. La serie se abre por origen del pedido (whatsapp, teléfono, oficina, sin dato). | `06` |
 | 7 | Motivos de no compra | Las visitas sin compra que no tienen motivo cargado se muestran como "sin motivo", para que no desaparezcan del total. | `07` |
+| 8 | Vendedores sin preventa | Cobertura y dispersión pedidos × ticket excluyen a los vendedores que no tienen ninguna visita en la base (VENTA MOSTRADOR y RESIDENTES). Tienen clientes asignados que nunca se visitan, así que aparecían con 0 % de cobertura, y RESIDENTES tiene un único pedido de $ 11,5 millones que aplastaba la escala de la dispersión. El ranking de venta los mantiene: su venta es real. | `03`, `04` |
 
 ## Convenciones
 
