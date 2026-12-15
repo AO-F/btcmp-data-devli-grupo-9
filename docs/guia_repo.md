@@ -58,8 +58,10 @@ git fetch origin && git show origin/main:docs/guia_repo.md
 | `transaccional/ddl_limpio.sql` | El DDL estricto: crea el schema `limpio` con todas las reglas (claves, NOT NULL, UNIQUE, CHECK) y dos vistas. Es el control de calidad de la limpieza | No se aflojan sus reglas para que algo entre |
 | `transaccional/ddl_sucio.sql` | El DDL del schema `sucio`: el mismo modelo sin reglas y con fechas y montos en texto. Es copia del que trae el dataset; la carga usa el del zip | No se toca |
 | `transaccional/distribudata.dbml` | El diagrama del modelo (DER) para pegar en dbdiagram.io | No se toca |
-| `dw/ipc_indec_2024_2025.csv` | IPC mensual del INDEC 2024–2025, para llevar los montos a pesos de diciembre de 2025 | No se toca; se carga en `dw.ipc` en la Fase 9 |
-| `dw/NN_*.sql` | *(Fase 9, todavía no existen)* Un archivo por dimensión y por hecho, numerados en orden de ejecución | Fase 9 |
+| `dw/ipc_indec_2024_2025.csv` | IPC mensual del INDEC 2024–2025, para llevar los montos a pesos de diciembre de 2025 | No se toca; lo carga `src/build_dw.py` en `dw.ipc` |
+| `dw/propuestas_esquema/02_estrella_optimizada_metabase.dbml` | Diagrama DER del Modelo Estrella elegido (5 dimensiones + 4 hechos) para dbdiagram.io | Si cambia la estructura del schema `dw` |
+| `dw/00_ipc.sql` .. `13_fact_cartera_mensual.sql` | Un archivo SQL por tabla del `dw` (`ipc`, `dim_fecha`, `dim_territorio`, `dim_cliente`, `dim_producto`, `dim_vendedor`, `fact_ventas_detalle`, `fact_pedidos`, `fact_visitas`, `fact_cartera_mensual`), con PKs, 17 FKs e índices | Fase 9, si cambia una regla del modelo estrella |
+| `dashboard/{ventas,productos,clientes,vendedores}/` | Las 43 consultas SQL parametrizadas para Metabase (con Field Filters `[[AND {{...}}]]`) y el archivo `decisiones.md` de cada pestaña | Fase 10, al ajustar consultas o criterios del dashboard |
 
 ### `src/` — Python
 
@@ -71,7 +73,7 @@ git fetch origin && git show origin/main:docs/guia_repo.md
 | `limpieza/` | Módulos de limpieza de las 47 tablas por bloque: `maestros_comerciales.py`, `productos_compras.py` (y sus 12 submódulos: `familia_producto.py`, `marca.py`, `proveedor.py`, `producto.py`, `precio_producto.py`, `bonificacion.py`, `deposito.py`, `compra.py`, `compra_detalle.py`, `remito_ingreso.py`, `remito_detalle.py`, `pago_proveedor.py`), `logistica.py`, `preventa_pedidos.py` y `financiero.py` | Fase 7 |
 | `run_limpieza.py` | Orquestador completo de limpieza (`sucio` → `limpio`): ejecuta los 5 bloques en orden topológico y concilia las 47 tablas (soporta `--dry-run`) | Fase 7 |
 | `controles.py` | Controles de calidad y conciliación (`sucio` vs `limpio` + `auditoria`). Escribe `reportes/controles.md` | Fase 8 |
-| `build_dw.py` | *(Fase 9, todavía no existe)* Corre los `.sql` de `sql/dw/` en orden | Fase 9 |
+| `build_dw.py` | Orquestador idempotente del Modelo Estrella (`limpio` → `dw`): carga `dw.ipc`, corre `sql/dw/NN_*.sql` en orden, aplica `GRANT` a `metabase_ro` y `ANALYZE`, concilia los hechos y valida las consultas de `sql/dashboard/` (soporta `--dry-run`) | Fase 9 |
 
 ### `scripts/` — Bash
 

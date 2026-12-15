@@ -17,7 +17,7 @@ Pipeline end-to-end de ingeniería y análisis de datos en **AWS (S3 + RDS Postg
 ## Índice por Punto de la Consigna
 
 1. **Base de datos transaccional (OLTP):** 47 tablas relacionales (con relaciones `1:N` y `N:N` como `pedido_detalle`, `stock` e `imputacion_cobranza`) y ~6M de registros → ver [docs/informe.md](docs/informe.md) y `sql/transaccional/`.
-2. **Desnormalización y Modelo Estrella (OLAP):** Schema `dw` con dimensiones (`dim_fecha` + IPC, `dim_cliente`, `dim_producto`, `dim_vendedor`, `dim_reparto`) y hechos (`fact_ventas`, `fact_pedidos`, `fact_visitas`, `fact_liquidaciones`) → ver [docs/informe.md](docs/informe.md) y `sql/dw/`.
+2. **Desnormalización y Modelo Estrella (OLAP):** Schema `dw` con 5 dimensiones conformadas (`dim_fecha` + IPC, `dim_territorio`, `dim_cliente`, `dim_producto`, `dim_vendedor`) y 4 tablas de hechos (`fact_ventas_detalle`, `fact_pedidos`, `fact_visitas`, `fact_cartera_mensual`) → ver [docs/informe.md](docs/informe.md) y `sql/dw/`.
 3. **Business Intelligence (Metabase):** Dashboard parametrizado conectado con usuario de solo lectura (`metabase_ro`) exclusivamente al schema `dw` → ver capturas en `docs/img/`.
 4. **Despliegue Cloud en AWS:** Bucket privado en **S3** + **RDS PostgreSQL 18** privada + **EC2 Amazon Linux 2023** con Docker Compose → ver `docker-compose.yml` y `scripts/`.
 5. **Informe completo, links y credenciales de acceso docente:** ver [docs/informe.md](docs/informe.md).
@@ -62,7 +62,8 @@ btcmp-data-devli-grupo-9/
 ├── sql/
 │   ├── 00_schemas.sql      # Schemas dw y auditoria y rol metabase_ro (limpio lo crea ddl_limpio.sql)
 │   ├── transaccional/      # ddl_limpio.sql, ddl_sucio.sql y distribudata.dbml
-│   └── dw/                 # Scripts SQL del Modelo Estrella (dimensiones y hechos) + IPC INDEC
+│   ├── dw/                 # Scripts SQL numerados del Modelo Estrella (00..13), IPC INDEC y DBML
+│   └── dashboard/          # Consultas SQL parametrizadas de Metabase y decisiones por pestaña
 ├── src/
 │   ├── db.py               # Conexión centralizada a RDS, COPY y simulacro transaccional
 │   ├── utils.py            # Parsers de fechas, montos y normalización de texto
@@ -71,7 +72,7 @@ btcmp-data-devli-grupo-9/
 │   │                       #   (+ 12 submódulos), logistica, preventa_pedidos y financiero
 │   ├── run_limpieza.py     # Orquestador completo de limpieza (sucio -> limpio, soporta --dry-run)
 │   ├── controles.py        # Conciliación y control de calidad -> reportes/controles.md
-│   └── build_dw.py         # Construcción del Modelo Estrella (limpio -> dw)
+│   └── build_dw.py         # Construcción y validación del Modelo Estrella (limpio -> dw, soporta --dry-run)
 ├── scripts/
 │   ├── cargar_dataset.sh   # Descarga el dataset desde AWS S3 y lo carga en RDS (sucio)
 │   └── pipeline.sh         # Ejecución automatizada: limpieza + controles + DW
