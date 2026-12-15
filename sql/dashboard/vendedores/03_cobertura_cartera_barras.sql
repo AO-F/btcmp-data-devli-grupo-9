@@ -9,6 +9,9 @@
 --   {{zona}}     -> dw.dim_territorio.zona
 --   {{vendedor}} -> dw.dim_vendedor.vendedor (vendedor asignado)
 -- Límite: la cartera asignada es la actual; la base no guarda la historia de asignaciones.
+-- Excluye a los vendedores sin ninguna visita en la base (VENTA MOSTRADOR y RESIDENTES): no hacen
+--   preventa. Tienen clientes asignados que nunca se visitan y aparecían con cobertura 0 %, y RESIDENTES
+--   tiene un solo pedido de $ 11,5 millones que aplastaba la escala del gráfico de dispersión.
 select
     dim_vendedor.vendedor,
     count(*) as clientes_mes_asignados,
@@ -19,6 +22,7 @@ from dw.fact_cartera_mensual
 join dw.dim_vendedor   on dim_vendedor.vendedor_id = fact_cartera_mensual.vendedor_asignado_id
 join dw.dim_territorio on dim_territorio.zona_id = fact_cartera_mensual.zona_id
 where fact_cartera_mensual.es_activo_cartera
+  and exists (select 1 from dw.fact_visitas where fact_visitas.vendedor_id = dim_vendedor.vendedor_id)
   [[and {{periodo}}]]
   [[and {{sucursal}}]]
   [[and {{zona}}]]

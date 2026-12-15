@@ -8,16 +8,28 @@ Filtros Metabase:
 - Familia: dw.dim_producto.familia
 - Marca: dw.dim_producto.marca
 - Proveedor: dw.dim_producto.proveedor
-Nota: Requiere seleccionar un período. La comparación utiliza el período inmediatamente anterior,
+Nota: Sin período elegido compara los últimos 12 meses contra los 12 anteriores. La comparación utiliza el período inmediatamente anterior,
 de igual cantidad de días. Si la venta anterior es cero, devuelve NULL.
 */
-WITH rango AS (
+WITH elegido AS (
     SELECT
         MIN(dw.dim_fecha.fecha) AS fecha_inicio,
         MAX(dw.dim_fecha.fecha) AS fecha_fin
     FROM dw.dim_fecha
     WHERE 1 = 1
     [[AND {{periodo}}]]
+),
+rango AS (
+    -- Sin período elegido, el rango es todo el histórico y no hay período anterior para comparar:
+    -- en ese caso se comparan los últimos 12 meses contra los 12 anteriores (2025 contra 2024).
+    SELECT
+        CASE
+            WHEN elegido.fecha_inicio = (SELECT MIN(dw.dim_fecha.fecha) FROM dw.dim_fecha)
+            THEN (elegido.fecha_fin - INTERVAL '1 year' + INTERVAL '1 day')::date
+            ELSE elegido.fecha_inicio
+        END AS fecha_inicio,
+        elegido.fecha_fin
+    FROM elegido
 ),
 ventas AS (
     SELECT

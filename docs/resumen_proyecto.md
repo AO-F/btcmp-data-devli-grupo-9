@@ -34,5 +34,6 @@
 
 ## 4. Publicación de Metabase y Diseño del Dashboard
 - **Consultas del dashboard (`sql/dashboard/<pestaña>/`):** 44 consultas en 4 pestañas (Ventas, Productos, Clientes, Vendedores), una por pieza, con convenciones comunes: tablas sin alias (los field filters de Metabase escriben el nombre completo de la tabla y Postgres rechaza esa referencia si la tabla tiene alias), porcentajes de 0 a 1 y filtros opcionales `[[and {{filtro}}]]`. Las 44 se probaron con todos sus filtros aplicados, no solo sin filtros.
+- **Revisión del dashboard en Metabase:** se cargaron las 4 pestañas y se probó cada tarjeta sin filtros, con el período 2025 y con una sucursal. Arreglos que volvieron al repo: la curva de Pareto devuelve 100 puntos (Metabase corta en 2.000 filas y la curva quedaba por la mitad), cobertura y dispersión de Vendedores excluyen a los vendedores sin visitas (mostrador y residentes) y la variación de Productos compara 2025 contra 2024 cuando no hay período elegido.
 - *(Completar al cerrar Fase 10)*
 
