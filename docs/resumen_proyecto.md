@@ -25,7 +25,12 @@
 - **Orquestación y controles (`src/run_limpieza.py` y `src/controles.py`):** `run_limpieza.py` ejecuta los 5 bloques en orden topológico sobre las 47 tablas y verifica diferencia contable cero. `controles.py` audita los invariantes de Fase 8 (conteos contra `auditoria`, venta neta mensual `sucio` vs `limpio`, coherencia cabecera-detalle, ecuación contable de liquidaciones, ausencia de sobreimputaciones, formatos y muestras `20/20/10` para revisión humana) y genera `reportes/controles.md`.
 
 ## 3. Construcción del Modelo Estrella (`limpio` → `dw`)
-- *(Completar al cerrar Fase 9)*
+- **Diseño elegido (Propuesta 2 optimizada para Metabase, DER en `sql/dw/propuestas_esquema/02_estrella_optimizada_metabase.dbml`):** 5 dimensiones conformadas (`dim_fecha` con IPC INDEC 2024–2025 a pesos de dic-2025, `dim_territorio`, `dim_cliente`, `dim_producto`, `dim_vendedor`) y 4 tablas de hechos con grano estricto y 17 claves foráneas declaradas (`fact_ventas_detalle`, `fact_pedidos`, `fact_visitas` y el snapshot mensual `fact_cartera_mensual`).
+- **Decisiones analíticas de construcción (`sql/dw/00_ipc.sql`..`13_fact_cartera_mensual.sql`):**
+  - *Rechazos parciales y cuadre por construcción:* como `limpio.rechazo` solo informa monto por pedido y no por producto, `fact_ventas_detalle` prorratea el rechazo parcial en forma pareja entre los renglones (`1 − rechazo_parcial / importe_despachado`) sobre unidades e importe neto, y `fact_pedidos` suma sus renglones para que Ventas, Productos, Clientes y Vendedores cierren exactamente al mismo total.
+  - *Alta efectiva y cartera activa mensual:* `dim_cliente.fecha_alta` toma `LEAST(fecha_alta, primer pedido, primera visita)`; `fact_cartera_mensual` genera filas solo desde el mes de alta efectiva y calcula `es_activo_cartera` mes a mes con ventana móvil de 3 meses (`activo` actual o compra/visita en el mes o en los 3 previos).
+  - *Anonimización y zona horaria:* el canal de preventa se normaliza en `dw` a `preventa | whatsapp | telefono | oficina | sin_dato`, y todas las conversiones `timestamptz → date` corren bajo `America/Argentina/Buenos_Aires` desde `src/db.py`.
+- **Orquestación y validación (`src/build_dw.py`):** reconstruye `dw` de punta a punta de forma idempotente (con soporte `--dry-run` sobre `simulacro_transaccional()`), re-otorga `SELECT` a `metabase_ro`, ejecuta `ANALYZE`, verifica 10 invariantes de integridad/conciliación y prueba contra PostgreSQL las 43 consultas SQL de `sql/dashboard/`.
 
 ## 4. Publicación de Metabase y Diseño del Dashboard
 - *(Completar al cerrar Fase 10)*

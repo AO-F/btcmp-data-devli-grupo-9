@@ -99,8 +99,8 @@ Table dim_cliente {
   sucursal_cliente varchar(100) [not null, note: 'Descriptivo para tablas Top 20 (para filtrar usar dim_territorio).']
   vendedor_asignado_id integer [not null, note: 'limpio.cliente.vendedor_id (referencia informativa; FK formal va en fact_cartera_mensual).']
   vendedor_asignado varchar(150) [not null, note: 'Nombre del vendedor habitual del cliente.']
-  activo boolean [not null, note: 'Estado actual de cartera en limpio.cliente (limitación: no existe historial de fecha de baja).']
-  fecha_alta date [note: 'Fecha de alta administrativa en ERP.']
+  activo boolean [not null, note: 'Estado actual de cartera en limpio.cliente (en fact_cartera_mensual se evalúa mes a mes con ventana móvil 3m).']
+  fecha_alta date [note: 'Alta efectiva: LEAST(cliente.fecha_alta, primer pedido, primera visita) para alinear Clientes nuevos con fact_cartera_mensual.']
   fecha_primera_compra date [note: 'MIN(fecha) de pedido entregado en 2024-2025 (NULL si nunca compró).']
   anio_mes_primera_compra char(7) [note: 'YYYY-MM de la primera compra entregada (nota: ene-2024 incluye base preexistente).']
 
@@ -172,9 +172,9 @@ Table fact_pedidos {
   tuvo_visita boolean [not null, note: 'pedido.visita_id IS NOT NULL. Pedidos sin visita = NOT tuvo_visita.']
   es_primera_compra_cliente boolean [not null, note: 'true únicamente en el primer pedido entregado histórico del cliente.']
 
-  // Métricas físicas y de surtido pre-agregadas desde pedido_detalle
-  cantidad_renglones integer [not null, note: 'Renglones del pedido. Permite Renglones por pedido (lines per call) sin leer 1,44M filas.']
-  cantidad_unidades numeric(14,3) [not null, note: 'Unidades de pedidos entregados (0 si rechazado total). KPI Unidades vendidas en Ventas.']
+  // Métricas físicas y de surtido pre-agregadas
+  cantidad_renglones integer [not null, note: 'Renglones del pedido en limpio.pedido_detalle. Base de Renglones por pedido (lines per call).']
+  cantidad_unidades numeric(14,3) [not null, note: 'SUM(fact_ventas_detalle.cantidad_unidades) para entregados (0 si rechazado total). Descuenta rechazo parcial prorrateado y cuadra por construcción.']
 
   // Métricas monetarias (nominal y real en pesos dic-2025)
   importe_bruto_nominal numeric(14,2) [not null]
@@ -185,8 +185,8 @@ Table fact_pedidos {
   importe_rechazo_total_nominal numeric(14,2) [not null, note: 'Importe de pedidos rechazados completos.']
   importe_rechazado_nominal numeric(14,2) [not null, note: 'parcial + total']
   importe_rechazado_real numeric(14,2) [not null, note: 'Numerador de Tasa de rechazo en pesos dic-2025.']
-  venta_neta_nominal numeric(14,2) [not null, note: 'Decisión #1: si entregado -> importe_neto - rechazo_parcial; si rechazado -> 0.']
-  venta_neta_real numeric(14,2) [not null, note: 'venta_neta_nominal * factor_a_dic2025. KPI principal de Ventas, Clientes y Vendedores.']
+  venta_neta_nominal numeric(14,2) [not null, note: 'Decisión #1: SUM(fact_ventas_detalle.importe_neto_nominal) en entregados; 0 si rechazado total. Cuadra por construcción con detalle.']
+  venta_neta_real numeric(14,2) [not null, note: 'SUM(fact_ventas_detalle.importe_neto_real) en entregados; 0 si rechazado total. KPI principal de Ventas, Clientes y Vendedores.']
 
   indexes {
     fecha [name: 'ix_p2_fp_fecha']
@@ -216,12 +216,12 @@ Table fact_ventas_detalle {
   // Atributo informativo
   unidad_medida_origen varchar(10) [not null, note: 'unidad | bulto | pallet']
 
-  // Métricas de línea (no descuenta rechazos parciales; ~2 % por encima de fact_pedidos)
-  cantidad_unidades numeric(14,3) [not null, note: 'Normalizada a unidades (RN14). Top 20 productos por unidades.']
+  // Métricas de línea con rechazo parcial prorrateado uniformemente (factor = 1 - rechazo_parcial / importe_despachado)
+  cantidad_unidades numeric(14,3) [not null, note: 'Unidades normalizadas netas de rechazo parcial prorrateado. Cuadra exacto con fact_pedidos.cantidad_unidades.']
   importe_bruto_nominal numeric(14,2) [not null]
   importe_bonificacion_nominal numeric(14,2) [not null]
-  importe_neto_nominal numeric(14,2) [not null, note: 'pedido_detalle.subtotal']
-  importe_neto_real numeric(14,2) [not null, note: 'subtotal * factor_a_dic2025. Venta real de toda la pestaña Productos.']
+  importe_neto_nominal numeric(14,2) [not null, note: 'subtotal * factor_entrega (neto de rechazo parcial prorrateado).']
+  importe_neto_real numeric(14,2) [not null, note: 'subtotal * factor_entrega * factor_a_dic2025. Cuadra exacto con fact_pedidos.venta_neta_real.']
 
   indexes {
     fecha [name: 'ix_p2_fvd_fecha']
@@ -233,8 +233,9 @@ Table fact_ventas_detalle {
 
   Note: '''
     Grano: 1 renglón de pedido entregado. Excluye cancelados, rechazados totales y en_carga.
-    Alimenta: Pestaña Productos (7/8 KPIs; Renglones por pedido sale más rápido de fact_pedidos).
-    Aclaración obligatoria en dashboard: no descuenta rechazos parciales (~2 % arriba de Ventas).
+    Alimenta: Pestaña Productos y KPI Unidades vendidas en Ventas.
+    Limitación documentada: limpio.rechazo no tiene detalle por producto, por lo que el rechazo parcial
+    del pedido se prorratea en forma pareja entre sus renglones.
   '''
 }
 
@@ -276,15 +277,15 @@ Table fact_visitas {
 // ---------------------------------------------------------------------
 
 Table fact_cartera_mensual {
-  mes_fecha date [pk, ref: > dim_fecha.fecha, note: 'Primer día del mes (2024-01-01..2025-12-01; 24 meses). PK compuesta con cliente_id.']
-  cliente_id integer [pk, ref: > dim_cliente.cliente_id, note: 'Grano: 1 fila por mes x cliente (24 x 4.230 = 101.520 filas).']
+  mes_fecha date [pk, ref: > dim_fecha.fecha, note: 'Primer día del mes (desde date_trunc(month, dim_cliente.fecha_alta) en 2024-2025). PK compuesta con cliente_id.']
+  cliente_id integer [pk, ref: > dim_cliente.cliente_id, note: 'Grano: 1 fila por mes x cliente a partir del mes de alta efectiva.']
   zona_id integer [not null, ref: > dim_territorio.zona_id, note: 'Zona del cliente (filtro global Sucursal + filtro Zona).']
   vendedor_asignado_id integer [not null, ref: > dim_vendedor.vendedor_id, note: 'cliente.vendedor_id. Denominador exacto de Cobertura de cartera por vendedor.']
 
-  // Estado de cartera y ciclo de vida del cliente (Pestaña Clientes)
-  es_activo_cartera boolean [not null, note: 'dim_cliente.activo. Denominador de % clientes activos y Cobertura de cartera.']
+  // Estado de cartera y ciclo de vida del cliente (Pestaña Clientes y Cobertura en Vendedores)
+  es_activo_cartera boolean [not null, note: 'activo hoy (dim_cliente.activo) O compró o fue visitado en ese mes o en los 3 meses previos (ventana móvil 3m).']
   compro_en_mes boolean [not null, note: 'cantidad_pedidos_entregados > 0. KPI Clientes compradores.']
-  es_cliente_nuevo boolean [not null, note: 'true en el mes donde cae su primer pedido entregado histórico. KPI Clientes nuevos.']
+  es_cliente_nuevo boolean [not null, note: 'true en el mes donde cae su fecha_alta efectiva (dim_cliente.fecha_alta). KPI Clientes nuevos.']
   compro_ultimos_3m boolean [not null, note: 'true si compró en al menos uno de los 3 meses previos (M-1, M-2 o M-3).']
   es_cliente_perdido_3m boolean [not null, note: 'Decisión #3: compro_ultimos_3m AND NOT compro_en_mes. Funciona con filtro de 1 solo mes.']
   meses_sin_compra smallint [note: 'Meses desde la última compra previa (NULL si nunca compró antes). Permite ajustar el umbral de 3 meses sin rehacer el DW.']
