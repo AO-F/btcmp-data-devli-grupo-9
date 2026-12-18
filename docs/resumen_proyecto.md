@@ -34,5 +34,6 @@
 
 ## 4. Publicación de Metabase y Diseño del Dashboard
 - **Consultas del dashboard (`sql/dashboard/<pestaña>/`):** 44 consultas en 4 pestañas (Ventas, Productos, Clientes, Vendedores), una por pieza, con convenciones comunes: tablas sin alias (los field filters de Metabase escriben el nombre completo de la tabla y Postgres rechaza esa referencia si la tabla tiene alias), porcentajes de 0 a 1 y filtros opcionales `[[and {{filtro}}]]`. Las 44 se probaron con todos sus filtros aplicados, no solo sin filtros.
+- **Informe final (`docs/informe.md`):** completo con los puntos 5a a 5f de la consigna, más lo que se hizo por fuera de ella y las limitaciones conocidas. Quedan por completar las credenciales de los profes y las capturas en `docs/img/`.
 - *(Completar al cerrar Fase 10)*
 
